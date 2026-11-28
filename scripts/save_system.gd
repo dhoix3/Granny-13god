@@ -27,6 +27,33 @@ class SlotMeta:
 static func _slot_path(slot: String) -> String:
 	return SAVE_DIR + "/" + slot + ".json"
 
+# --- строгая валидация полей сейва: повреждённые/чужие типы не роняют
+# игру — берётся значение по умолчанию, диапазоны зажимаются ---
+static func _d(v) -> Dictionary:
+	return v if typeof(v) == TYPE_DICTIONARY else {}
+
+static func _arr(v) -> Array:
+	return v if typeof(v) == TYPE_ARRAY else []
+
+static func _iv(v, def: int, lo: int, hi: int) -> int:
+	var t := typeof(v)
+	if t == TYPE_INT or t == TYPE_FLOAT:
+		return clampi(int(v), lo, hi)
+	if t == TYPE_STRING and str(v).is_valid_int():
+		return clampi(int(v), lo, hi)
+	return clampi(def, lo, hi)
+
+static func _fv(v, def: float, lo: float, hi: float) -> float:
+	var t := typeof(v)
+	if t == TYPE_INT or t == TYPE_FLOAT:
+		return clampf(float(v), lo, hi)
+	if t == TYPE_STRING and str(v).is_valid_float():
+		return clampf(float(v), lo, hi)
+	return clampf(def, lo, hi)
+
+static func _bv(v, def: bool) -> bool:
+	return bool(v) if typeof(v) == TYPE_BOOL else def
+
 static func slot_label(slot: String) -> String:
 	match slot:
 		AUTO: return "АВТОСОХРАНЕНИЕ"
@@ -50,12 +77,12 @@ static func read_meta(slot: String) -> SlotMeta:
 		return m
 	m.exists = true
 	m.diff_name = str(meta.get("diff_name", ""))
-	m.diff_index = int(meta.get("diff_index", 1))
-	m.day = int(meta.get("day", 1))
-	m.max_days = int(meta.get("max_days", 5))
-	m.locks = int(meta.get("locks", 0))
-	m.play_time = float(meta.get("play_time", 0.0))
-	m.saved_unix = int(meta.get("saved_unix", 0))
+	m.diff_index = _iv(meta.get("diff_index", 1), 1, 0, 2)
+	m.day = _iv(meta.get("day", 1), 1, 1, 99)
+	m.max_days = _iv(meta.get("max_days", 5), 5, 1, 99)
+	m.locks = _iv(meta.get("locks", 0), 0, 0, 4)
+	m.play_time = _fv(meta.get("play_time", 0.0), 0.0, 0.0, 1000000.0)
+	m.saved_unix = _iv(meta.get("saved_unix", 0), 0, 0, 4102444800)
 	return m
 
 static func read_all_metas() -> Array[SlotMeta]:
@@ -106,17 +133,45 @@ static func save_run(game: GrannyGame, slot: String) -> bool:
 	var p := game.player
 	var plv: LevelData = game.world.levels[p.level]
 	var pp: Vector3 = p.global_position - plv.origin
+	state["held_fx"] = game.held_fx_used
 	state["player"] = {
-		"level": p.level, "x": pp.x, "y": pp.z, "angle": p.angle, "pitch": p.pitch,
+		"level": p.level, "x": pp.x, "y": pp.z, "h": pp.y, "angle": p.angle, "pitch": p.pitch,
 		"health": p.health, "stamina": p.stamina, "battery": p.battery,
 		"flashlight_on": p.flashlight_on, "crouch": p.crouch, "hidden": p.hidden,
 		"hide_x": (p.hide_spot.x if p.hidden and p.hide_spot != null else -1),
 		"hide_y": (p.hide_spot.y if p.hidden and p.hide_spot != null else -1),
 	}
 	var gr := game.granny
+	# Гренни в середине лестничного марша: сохраняем её у БЛИЖАЙШЕГО
+	# конца марша в логическом этаже этого конца (иначе высота Y терялась
+	# и она «возвращалась» в воздух над полом). FSM сама продолжит путь
+	# (stair_wish сохраняется).
+	if gr.state == GrannyAI.CLIMB and gr.stair_stage == 1:
+		var mlv: LevelData = game.world.levels[gr.level]
+		var sdx := gr.stair_b.x - gr.stair_a.x
+		var sdz := gr.stair_b.y - gr.stair_a.y
+		var slen := Vector2(sdx, sdz).length()
+		if slen > 0.05:
+			var mcx := gr.x + mlv.origin.x
+			var mcz := gr.y + mlv.origin.z
+			var mt := clampf(((mcx - gr.stair_a.x) * sdx + (mcz - gr.stair_a.y) * sdz) / (slen * slen), 0.0, 1.0)
+			var to_b := mt >= 0.5
+			# необратный марш: A на from_lv, B на to_lv; обратный — наоборот
+			var end_lv := (gr.stair_fl if to_b else gr.stair_tl) if gr.stair_rev else (gr.stair_tl if to_b else gr.stair_fl)
+			var end_world: Vector2 = gr.stair_b if to_b else gr.stair_a
+			var end_y := gr.stair_y1 if to_b else gr.stair_y0
+			var elv: LevelData = game.world.levels[end_lv]
+			gr.level = end_lv
+			gr.x = end_world.x - elv.origin.x
+			gr.y = end_world.y - elv.origin.z
+			gr.stair = {}
+			gr.stair_stage = 0
+			gr.stair_world_y = end_y
+			gr.state = GrannyAI.PATROL
+			gr.decision_t = 0.3
 	state["granny"] = {
 		"level": gr.level, "x": gr.x, "y": gr.y, "angle": gr.angle,
-		"trap_t": gr.trap_t,
+		"trap_t": gr.trap_t, "wish": gr.stair_wish,
 	}
 	state["cat"] = {"fed": game.cat.fed, "angry": game.cat.angry, "x": game.cat.x, "y": game.cat.y}
 
@@ -131,7 +186,7 @@ static func save_run(game: GrannyGame, slot: String) -> bool:
 	# предметы на полу
 	var grounds := []
 	for gi in game.ground_items:
-		grounds.append({"id": int(gi["id"]), "lv": int(gi["level"]), "x": float(gi["x"]), "y": float(gi["y"])})
+		grounds.append({"id": int(gi["id"]), "lv": int(gi["level"]), "x": float(gi["x"]), "y": float(gi["y"]), "fx": bool(gi.get("fx", false))})
 	state["ground_items"] = grounds
 
 	var doors := []
@@ -160,11 +215,24 @@ static func save_run(game: GrannyGame, slot: String) -> bool:
 	}
 	var data := {"meta": meta, "state": state}
 
-	var f := FileAccess.open(_slot_path(slot), FileAccess.WRITE)
+	# атомарная запись: сначала во временный файл, затем переименование;
+	# если платформа не поддерживает rename поверх существующего —
+	# откат к прямой записи (файл уже проверенно сериализуем)
+	var tmp_rel := _slot_path(slot).trim_prefix("user://") + ".tmp"
+	var f := FileAccess.open(_slot_path(slot) + ".tmp", FileAccess.WRITE)
 	if f == null:
 		return false
 	f.store_string(JSON.stringify(data, "\t"))
 	f.close()
+	if dir != null and dir.rename(tmp_rel, _slot_path(slot).trim_prefix("user://")) == OK:
+		return true
+	var f2 := FileAccess.open(_slot_path(slot), FileAccess.WRITE)
+	if f2 == null:
+		return false
+	f2.store_string(JSON.stringify(data, "\t"))
+	f2.close()
+	if dir != null and dir.file_exists(tmp_rel):
+		dir.remove(tmp_rel)
 	return true
 
 static func load_run(game: GrannyGame, slot: String) -> bool:
@@ -182,48 +250,48 @@ static func load_run(game: GrannyGame, slot: String) -> bool:
 	# не переносятся. Прогресс (день, замки, машина, статистика) сохраняется.
 	var old_format := int(st.get("version", 1)) < 2
 
-	game.diff_index = clampi(int(st.get("diff_index", 1)), 0, game.diffs.size() - 1)
+	game.diff_index = _iv(st.get("diff_index", 1), 1, 0, game.diffs.size() - 1)
 	game.diff = game.diffs[game.diff_index]
-	game.max_days = maxi(1, int(st.get("max_days", game.diff.days)))
-	game.day = clampi(int(st.get("day", 1)), 1, game.max_days)
-	game.play_time = maxf(0.0, float(st.get("play_time", 0.0)))
-	game.deaths = maxi(0, int(st.get("deaths", 0)))
-	game.lock4 = bool(st.get("lock4", false))
-	game.car_key_installed = bool(st.get("car_key_installed", false))
-	game.car_battery_installed = bool(st.get("car_battery_installed", false))
-	game.photo_taken = bool(st.get("photo_taken", false))
-	var locks_arr: Array = st.get("locks", [false, false, false])
+	game.max_days = _iv(st.get("max_days", game.diff.days), game.diff.days, 1, 99)
+	game.day = _iv(st.get("day", 1), 1, 1, game.max_days)
+	game.play_time = _fv(st.get("play_time", 0.0), 0.0, 0.0, 1000000.0)
+	game.deaths = _iv(st.get("deaths", 0), 0, 0, 999999)
+	game.lock4 = _bv(st.get("lock4", false), false)
+	game.car_key_installed = _bv(st.get("car_key_installed", false), false)
+	game.car_battery_installed = _bv(st.get("car_battery_installed", false), false)
+	game.photo_taken = _bv(st.get("photo_taken", false), false)
+	var locks_arr: Array = _arr(st.get("locks", [false, false, false]))
 	while locks_arr.size() < 3:
 		locks_arr.append(false)
 	for i in 3:
-		game.locks[i] = bool(locks_arr[i])
+		game.locks[i] = _bv(locks_arr[i], false)
 
 	game.held_item = Items.NONE
 	game.dart_ammo = 0
 	game.player.set_held(0)
 	if not old_format:
-		var held := int(st.get("held_item", 0))
+		var held := _iv(st.get("held_item", 0), 0, 0, 99)
 		if held != Items.NONE and Items.display_name(held) != "":
 			game.held_item = held
 			game.player.set_held(held)
-		game.dart_ammo = clampi(int(st.get("dart_ammo", 0)), 0, 3)
+			game.held_fx_used = _bv(st.get("held_fx", false), false)
+		game.dart_ammo = _iv(st.get("dart_ammo", 0), 0, 0, 3)
 	game.clear_ground_items()
 	if not old_format:
-		for gv in st.get("ground_items", []):
-			if typeof(gv) != TYPE_DICTIONARY:
+		for gv in _arr(st.get("ground_items", [])):
+			var gvd := _d(gv)
+			if gvd.is_empty():
 				continue
-			var gid := int(gv.get("id", 0))
-			var glv := int(gv.get("lv", 0))
+			var gid := _iv(gvd.get("id", 0), 0, 0, 99)
+			var glv := _iv(gvd.get("lv", 0), 0, 0, game.world.levels.size() - 1)
 			if gid == Items.NONE or Items.display_name(gid) == "":
 				continue
-			if glv < 0 or glv >= game.world.levels.size():
-				continue
 			var gl: LevelData = game.world.levels[glv]
-			var gx2 := clampf(float(gv.get("x", 1.5)), 0.5, gl.w - 0.5)
-			var gy2 := clampf(float(gv.get("y", 1.5)), 0.5, gl.h - 0.5)
-			# не воскрешаем предметы внутри стен
-			if not gl.solid_at(gx2, gy2):
-				game.spawn_ground_item(gid, glv, gx2, gy2)
+			var gx2 := _fv(gvd.get("x", 1.5), 1.5, 0.5, gl.w - 0.5)
+			var gy2 := _fv(gvd.get("y", 1.5), 1.5, 0.5, gl.h - 0.5)
+			# не воскрешаем предметы внутри стен и в шахтах лестниц
+			if not gl.solid_at(gx2, gy2) and gl.get_tile(int(floor(gx2)), int(floor(gy2))) != LevelData.HOLE:
+				game.spawn_ground_item(gid, glv, gx2, gy2, _bv(gvd.get("fx", false), false))
 	game.noises.clear()
 	game.subs.clear()
 	for t in game.throwns:
@@ -260,15 +328,16 @@ static func load_run(game: GrannyGame, slot: String) -> bool:
 	else:
 		# сначала очистить всё, потом нанести сохранённое
 		HousePlan.reset_items(game.world.levels)
-		for cd in st.get("containers", []):
-			if typeof(cd) != TYPE_DICTIONARY:
+		for cd in _arr(st.get("containers", [])):
+			var cdd := _d(cd)
+			if cdd.is_empty():
 				continue
-			var clv := clampi(int(cd.get("lv", 0)), 0, game.world.levels.size() - 1)
+			var clv := _iv(cdd.get("lv", 0), 0, 0, game.world.levels.size() - 1)
 			var cl: LevelData = game.world.levels[clv]
-			var cc = cl.container_at(int(cd.get("x", -1)), int(cd.get("y", -1)))
+			var cc = cl.container_at(_iv(cdd.get("x", -1), -1, -1, 9999), _iv(cdd.get("y", -1), -1, -1, 9999))
 			if cc == null:
 				continue
-			var citem := int(cd.get("item", 0))
+			var citem := _iv(cdd.get("item", 0), 0, 0, 99)
 			cc.item_id = citem if (citem == Items.NONE or Items.display_name(citem) != "") else Items.NONE
 			cc.searched = bool(cd.get("s", false))
 
@@ -277,9 +346,13 @@ static func load_run(game: GrannyGame, slot: String) -> bool:
 		for d in lv.doors:
 			d.open = false
 			d.open_t = 0.0
-	for od in st.get("open_doors", []):
-		var lv: LevelData = game.world.levels[int(od.lv)]
-		var d = lv.door_at(int(od.x), int(od.y))
+	for od in _arr(st.get("open_doors", [])):
+		var odd2 := _d(od)
+		if odd2.is_empty():
+			continue
+		var olvi := _iv(odd2.get("lv", 0), 0, 0, game.world.levels.size() - 1)
+		var lv: LevelData = game.world.levels[olvi]
+		var d = lv.door_at(_iv(odd2.get("x", -1), -1, -1, 9999), _iv(odd2.get("y", -1), -1, -1, 9999))
 		if d != null:
 			d.open = true
 	game.world.set_garage_open(bool(st.get("garage_open", false)))
@@ -288,60 +361,73 @@ static func load_run(game: GrannyGame, slot: String) -> bool:
 
 	# Капканы: только вооружённые из сейва, с проверкой координат и тайла
 	game.world.clear_traps()
-	for tp in st.get("armed_traps", []):
-		var tl: LevelData = game.world.levels[clampi(int(tp.lv), 0, game.world.levels.size() - 1)]
-		var tx := clampf(float(tp.x), 0.5, tl.w - 0.5)
-		var ty := clampf(float(tp.y), 0.5, tl.h - 0.5)
+	for tp in _arr(st.get("armed_traps", [])):
+		var tpd := _d(tp)
+		if tpd.is_empty():
+			continue
+		var tl: LevelData = game.world.levels[_iv(tpd.get("lv", 0), 0, 0, game.world.levels.size() - 1)]
+		var tx := _fv(tpd.get("x", 0.5), 0.5, 0.5, tl.w - 0.5)
+		var ty := _fv(tpd.get("y", 0.5), 0.5, 0.5, tl.h - 0.5)
 		var tt := tl.get_tile(int(tx), int(ty))
 		if tt == LevelData.FLOOR or tt == LevelData.RUG:
 			game.world.add_trap(tl, tx, ty)
 
 	# Игрок
-	var ps: Dictionary = st.get("player", {})
-	var p_level := clampi(int(ps.get("level", 0)), 0, game.world.levels.size() - 1)
+	var ps := _d(st.get("player", {}))
+	var p_level := _iv(ps.get("level", 0), 0, 0, game.world.levels.size() - 1)
 	var plv: LevelData = game.world.levels[p_level]
-	var was_hidden := bool(ps.get("hidden", false))
-	var px := clampf(float(ps.get("x", 5.5)), 0.5, plv.w - 0.5)
-	var py := clampf(float(ps.get("y", 10.5)), 0.5, plv.h - 0.5)
+	var was_hidden := _bv(ps.get("hidden", false), false)
+	var px := _fv(ps.get("x", 5.5), 5.5, 0.5, plv.w - 0.5)
+	var py := _fv(ps.get("y", 10.5), 10.5, 0.5, plv.h - 0.5)
+	# высота НАД полом уровня: 0..2.8 (марш чердака 2.6). Восстанавливается
+	# ТОЛЬКО если точка лежит на тайле шахты лестницы — иначе сейв с пола.
+	var ph := _fv(ps.get("h", 0.0), 0.0, 0.0, 2.8)
 	game.player.reset_state()
 	game.player.dead = false
-	game.player.place_at(p_level, px, py, float(ps.get("angle", 0.0)))
+	game.player.place_at(p_level, px, py, _fv(ps.get("angle", 0.0), 0.0, -PI, PI))
 	# из повреждённого сейва точка может попасть в стену — вернём на спавн уровня
 	if not was_hidden and plv.solid_at(px, py):
 		game.player.place_at(p_level, plv.spawn_x, plv.spawn_y, plv.spawn_a)
-	game.player.pitch = float(ps.get("pitch", 0.0))
-	game.player.health = clampf(float(ps.get("health", 1.0)), 0.05, 1.0)
-	game.player.stamina = clampf(float(ps.get("stamina", 1.0)), 0.0, 1.0)
-	game.player.battery = clampf(float(ps.get("battery", 1.0)), 0.0, 1.0)
-	game.player.flashlight_on = bool(ps.get("flashlight_on", true))
-	game.player.crouch = bool(ps.get("crouch", false))
+	elif ph > 0.3 and plv.stair_tiles.has(Vector2i(int(floor(px)), int(floor(py)))):
+		# сохранение в точке лестницы: ставим на сохранённую высоту марша —
+		# физика доведёт до рампы, телепорта между этажами нет
+		game.player.global_position.y = plv.origin.y + ph
+		game.player.velocity = Vector3.ZERO
+	game.player.pitch = _fv(ps.get("pitch", 0.0), 0.0, -1.35, 1.35)
+	game.player.health = _fv(ps.get("health", 1.0), 1.0, 0.05, 1.0)
+	game.player.stamina = _fv(ps.get("stamina", 1.0), 1.0, 0.0, 1.0)
+	game.player.battery = _fv(ps.get("battery", 1.0), 1.0, 0.0, 1.0)
+	game.player.flashlight_on = _bv(ps.get("flashlight_on", true), true)
+	game.player.crouch = _bv(ps.get("crouch", false), false)
 	game.player.hidden = false
 	game.player.hide_spot = null
 	if was_hidden:
-		var hs = plv.hide_at(int(ps.get("hide_x", -1)), int(ps.get("hide_y", -1)))
+		var hs = plv.hide_at(_iv(ps.get("hide_x", -1), -1, -1, 9999), _iv(ps.get("hide_y", -1), -1, -1, 9999))
 		if hs != null:
 			game.player.enter_hide(hs)
 	game.player.apply_camera()
 
 	# Гренни
-	var gs: Dictionary = st.get("granny", {})
-	var g_level := clampi(int(gs.get("level", 0)), 0, game.world.levels.size() - 1)
+	var gs := _d(st.get("granny", {}))
+	var g_level := _iv(gs.get("level", 0), 0, 0, game.world.levels.size() - 1)
 	var glv: LevelData = game.world.levels[g_level]
-	var gx := clampf(float(gs.get("x", 24.5)), 0.5, glv.w - 0.5)
-	var gy := clampf(float(gs.get("y", 27.5)), 0.5, glv.h - 0.5)
-	game.granny.spawn(glv, gx, gy, float(gs.get("angle", 0.0)))
-	game.granny.trap_t = maxf(2.0, float(gs.get("trap_t", 12.0)))
+	var gx := _fv(gs.get("x", 24.5), 24.5, 0.5, glv.w - 0.5)
+	var gy := _fv(gs.get("y", 27.5), 27.5, 0.5, glv.h - 0.5)
+	game.granny.spawn(glv, gx, gy, _fv(gs.get("angle", 0.0), 0.0, -PI, PI))
+	game.granny.trap_t = maxf(2.0, _fv(gs.get("trap_t", 12.0), 12.0, 2.0, 60.0))
+	# незавершённый переход между этажами: Гренни сама продолжит путь
+	game.granny.stair_wish = _iv(gs.get("wish", -1), -1, -1, game.world.levels.size() - 1)
 	game.granny.state = GrannyAI.PATROL
 	game.granny.line = ""
 	game.granny.line_t = 0.0
 	game.granny.update_transform()
 
 	# Кошка
-	var cs: Dictionary = st.get("cat", {})
-	game.cat.x = float(cs.get("x", 9.5))
-	game.cat.y = float(cs.get("y", 5.3))
-	game.cat.fed = bool(cs.get("fed", false))
-	game.cat.angry = bool(cs.get("angry", false))
+	var cs := _d(st.get("cat", {}))
+	game.cat.x = _fv(cs.get("x", 9.5), 9.5, -50.0, 50.0)
+	game.cat.y = _fv(cs.get("y", 5.3), 5.3, -50.0, 50.0)
+	game.cat.fed = _bv(cs.get("fed", false), false)
+	game.cat.angry = _bv(cs.get("angry", false), false)
 	game.cat.angry_t = 6.0 if game.cat.angry else 0.0
 	game.cat.update_transform()
 

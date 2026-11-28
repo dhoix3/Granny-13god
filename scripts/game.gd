@@ -74,7 +74,8 @@ var play_time := 0.0
 # ОДИН предмет в руках: 0 = пусто. Уроненные/отложенные предметы лежат
 # в мире (ground_items) и сохраняются.
 var held_item := 0
-var dart_ammo := 0  # стрелы внутри арбалета (арбалет в руках)
+var dart_ammo := 0
+var held_fx_used := false  # одноразовый эффект текущего предмета уже сработал  # стрелы внутри арбалета (арбалет в руках)
 var ground_items: Array[Dictionary] = []
 var chase_cool := 0.0  # после погони: спокойный трек, пока не отпустит
 var locks: Array[bool] = [false, false, false]
@@ -608,6 +609,10 @@ func _apply_settings_live(row: int) -> void:
 	elif row == 4:
 		Mats.set_quality(settings.quality)
 		settings.apply_video(get_viewport())
+		# уже созданные материалы мутируются на месте (Mats.set_quality),
+		# а запечённым мешам и свету переприменяем профили без пересборки
+		if world != null:
+			world.apply_quality()
 		if touch != null:
 			touch.setup(self)
 	elif row == 6 or row == 8:
@@ -671,6 +676,10 @@ func _set_state(s: int) -> void:
 		touch_run = false
 		touch_aim = false
 		touch_look_enabled = false
+		# сброс внутренних указателей тача (джойстик/осмотр/кнопки),
+		# иначе после возврата из паузы «залипают» старые касания
+		if touch != null:
+			touch.reset_pointers()
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	transition_a = 1.0
 	_update_music_for_state()
@@ -757,6 +766,7 @@ func start_game() -> void:
 	max_days = diff.days
 	day = 1
 	held_item = Items.NONE
+	held_fx_used = false
 	dart_ammo = 0
 	player.set_held(0)
 	clear_ground_items()
@@ -1059,28 +1069,41 @@ func has_item(id: int) -> bool:
 	return held_item == id
 
 # Взять предмет в руки (руки обязаны быть свободны — проверяет вызывающий).
-func give_item(id: int) -> void:
+func give_item(id: int, fx_used := false) -> void:
 	if id == Items.NONE:
 		return
 	held_item = int(id)
 	player.set_held(held_item)
 	pickup_item = held_item
 	pickup_t = 2.4
-	if held_item == Items.BATTERY:
-		player.battery = minf(1.0, player.battery + 0.55)
-	if held_item == Items.BANDAGE:
-		player.health = minf(1.0, player.health + 0.5)
-	if held_item == Items.PHOTO:
-		max_days += 1
-		photo_taken = true
-	if held_item == Items.CROSSBOW:
-		dart_ammo = 0
+	held_fx_used = fx_used
+	# Одноразовые эффекты: срабатывают ОДИН раз на экземпляр предмета
+	# (дроп + повторный подбор не даёт эффект повторно). Если эффект
+	# нечего применять (полная батарея/здоровье) — предмет остаётся
+	# «свежим» и сработает позже, когда эффект реально нужен.
+	if not held_fx_used:
+		if held_item == Items.BATTERY and player.battery < 0.999:
+			player.battery = minf(1.0, player.battery + 0.55)
+			held_fx_used = true
+		if held_item == Items.BANDAGE and player.health < 0.999:
+			player.health = minf(1.0, player.health + 0.5)
+			held_fx_used = true
+		if held_item == Items.PHOTO and not photo_taken:
+			max_days += 1
+			photo_taken = true
+			held_fx_used = true
+		if held_item == Items.CROSSBOW:
+			# новый арбалет приходит без заряженных болтов, но повторное
+			# взятие после дропа НЕ обнуляет найденные болты
+			dart_ammo = 0
+			held_fx_used = true
 
 # Освободить руки (использованный/переданный предмет исчезает из мира).
 func remove_item(id: int) -> void:
 	if held_item != id:
 		return
 	held_item = Items.NONE
+	held_fx_used = false
 	player.set_held(0)
 
 # Положить предмет на пол в текущей точке: остаётся лежать в мире.
@@ -1097,34 +1120,46 @@ func drop_held(silent := false) -> void:
 	if lv.solid_at(gx, gy):
 		gx = pl.x
 		gy = pl.y
-	spawn_ground_item(held_item, player.level, gx, gy)
+	spawn_ground_item(held_item, player.level, gx, gy, held_fx_used)
 	held_item = Items.NONE
+	held_fx_used = false
 	player.set_held(0)
 	if not silent:
 		Audio.play("item_drop", 0.7, 1.0)
 		emit_noise(gx, gy, 2.2, "предмет")
 
-func spawn_ground_item(id: int, level_id: int, x: float, y: float) -> void:
+func spawn_ground_item(id: int, level_id: int, x: float, y: float, fx_used := false) -> bool:
+	# предмет может лежать и на рампе лестницы — высоту даёт _ground_height;
+	# в стене предмет не живёт (проверяет load-путь через solid_at)
 	var lv: LevelData = world.levels[level_id]
+	if lv.solid_at(x, y):
+		return false
 	var root := world.get_root(level_id)
 	var n := Node3D.new()
 	n.name = "GroundItem"
 	root.add_child(n)
-	n.position = Vector3(x, 0.32, y)
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.34, 0.34)
-	var mi := MeshInstance3D.new()
-	mi.mesh = quad
-	var m := StandardMaterial3D.new()
-	m.albedo_texture = Items.icon_texture(id)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	m.alpha_scissor_threshold = 0.35
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	mi.material_override = m
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	n.add_child(mi)
+	# высота пола: на лестнице — рампа марша, на этаже — уровень пола
+	var gy := _ground_height(level_id, x, y)
+	n.position = Vector3(x, gy + 0.12, y)
+	# трёхмерная модель предмета (не billboard-иконка); у записок/фото
+	# held-модели нет — используем лист бумаги
+	var model := Node3D.new()
+	if player != null and player.spawn_item_model(id, model) == null:
+		var sheet := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.16, 0.006, 0.22)
+		sheet.mesh = bm
+		sheet.material_override = Mats.mat("paper")
+		model.add_child(sheet)
+	model.scale = Vector3.ONE * 1.45
+	# поза на полу: плоские предметы лежат, остальные стоят
+	if id in [1, 2, 3, 9, 11, 13, 14]:
+		model.rotation.x = PI * 0.5
+	elif id == 8:
+		model.rotation.z = PI * 0.5
+		model.rotation.y = PI * 0.5
+	model.rotation.y += rng.randf() * TAU
+	n.add_child(model)
 	# тень-кружок на полу
 	var sh := MeshInstance3D.new()
 	var dq := QuadMesh.new()
@@ -1136,10 +1171,43 @@ func spawn_ground_item(id: int, level_id: int, x: float, y: float) -> void:
 	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	sh.material_override = sm
 	sh.rotation.x = -PI * 0.5
-	sh.position = Vector3(0, -0.305, 0)
+	sh.position = Vector3(0, -0.10, 0)
 	sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	n.add_child(sh)
-	ground_items.append({"id": id, "level": level_id, "x": x, "y": y, "node": n, "t": rng.randf() * TAU})
+	ground_items.append({"id": id, "level": level_id, "x": x, "y": y, "node": n,
+		"t": rng.randf() * TAU, "fx": fx_used})
+	return true
+
+# Высота пола в точке этажа: 0 у ровного пола, интерполяция по рампе,
+# если точка попадает в шахту лестницы (марш из HousePlan.PLAN).
+func _ground_height(level_id: int, x: float, y: float) -> float:
+	var lv: LevelData = world.levels[level_id]
+	for s in HousePlan.PLAN["stairs"]:
+		var fl := int(s["from_lv"])
+		var tl := int(s["to_lv"])
+		if fl != level_id and tl != level_id:
+			continue
+		var wf: Array = s["w_from"]
+		var wt: Array = s["w_to"]
+		var of: Vector3 = world.levels[fl].origin
+		var ot: Vector3 = world.levels[tl].origin
+		var pa := Vector2(float(wf[0]) + of.x, float(wf[1]) + of.z)
+		var pb := Vector2(float(wt[0]) + ot.x, float(wt[1]) + ot.z)
+		var ab := pb - pa
+		var L2 := ab.length_squared()
+		if L2 < 0.01:
+			continue
+		var t := clampf(((x - pa.x) * ab.x + (y - pa.y) * ab.y) / L2, 0.0, 1.0)
+		# близко ли к линии марша (в полосе шахты)?
+		var proj := pa + ab * t
+		if Vector2(x - proj.x, y - proj.y).length() < 0.9:
+			var y0 := of.y
+			var y1 := ot.y
+			if tl == level_id:
+				y0 = ot.y
+				y1 = of.y
+			return lerpf(y0, y1, t)
+	return 0.0
 
 func clear_ground_items() -> void:
 	for gi in ground_items:
@@ -1169,7 +1237,7 @@ func take_ground_item(idx: int) -> void:
 			spawn_ground_item(id, int(gi["level"]), float(gi["x"]), float(gi["y"]))
 			toast_msg("Арбалет уже заряжен.", 2.2, TK_HINT)
 		return
-	give_item(id)
+	give_item(id, bool(gi.get("fx", false)))
 	Audio.play("pickup", 0.7, 1.0)
 	toast_msg("Взято: " + Items.display_name(id), 2.6, TK_OK)
 	push_subtitle(Items.hint(id), 3.4, false)
@@ -1262,6 +1330,8 @@ func update_target_scan() -> void:
 	# предметы на полу рядом (уроненные/отложенные)
 	var gi_best := -1
 	var gi_dist := 2.1
+	var gdirx := cos(player.angle)
+	var gdirz := sin(player.angle)
 	for gi in ground_items.size():
 		var gi_d: Dictionary = ground_items[gi]
 		if int(gi_d["level"]) != player.level:
@@ -1269,9 +1339,18 @@ func update_target_scan() -> void:
 		var vx2: float = float(gi_d["x"]) - px
 		var vy2: float = float(gi_d["y"]) - pz
 		var dist2 := sqrt(vx2 * vx2 + vy2 * vy2)
-		if dist2 < gi_dist:
-			gi_dist = dist2
-			gi_best = gi
+		if dist2 >= gi_dist:
+			continue
+		# предмет у самых ног — берём без взгляда; иначе должен быть
+		# ПЕРЕД игроком (dot) и в пределах прямой видимости (не за
+		# стеной и не за закрытой дверью)
+		if dist2 > 0.9:
+			if (vx2 * gdirx + vy2 * gdirz) / maxf(dist2, 0.001) < 0.45:
+				continue  # позади / сбоку за плечом
+			if not lv.line_of_sight(px, pz, float(gi_d["x"]), float(gi_d["y"])):
+				continue  # за стеной / закрытой дверью
+		gi_dist = dist2
+		gi_best = gi
 	if gi_best >= 0 and held_item == Items.NONE:
 		target_kind = 10
 		target_obj = gi_best
@@ -1648,6 +1727,7 @@ func throw_bottle() -> void:
 		toast_msg("Нужна бутылка в руках.", 1.6, TK_ERR)
 		return
 	held_item = Items.NONE
+	held_fx_used = false
 	player.set_held(0)
 	var pl := player_local()
 	var dirx := cos(player.angle)

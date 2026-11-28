@@ -150,7 +150,9 @@ func can_stand(g, px: float, py: float) -> bool:
 	for d in l.decos:
 		if not d.solid:
 			continue
-		if absf(px - d.x) < d.rx + r * 0.7 and absf(py - d.y) < d.ry + r * 0.7:
+		# единые габариты с учётом поворота (LevelData.deco_extents)
+		var ext := l.deco_extents(d)
+		if absf(px - d.x) < ext.x + r * 0.7 and absf(py - d.y) < ext.y + r * 0.7:
 			return false
 	return true
 

@@ -200,6 +200,16 @@ func line_of_sight(x0: float, y0: float, x1: float, y1: float) -> bool:
 			return false
 	return true
 
+# ЕДИНЫЙ расчёт габаритов мебели в мировых осях: возвращает (протяжённость
+# по X, протяжённость по Z). rot 0/2 — rx вдоль стены по X; rot 1/3 —
+# мебель развёрнута на 90°, оси меняются местами. Используется геометрией
+# (bake, своп там же), AI-навигацией (rebuild_ai_blocked), столкновениями
+# Гренни (granny.gd) и проверкой плана (tests/logic_check.py — зеркало).
+func deco_extents(d: Deco) -> Vector2:
+	if d.rot % 2 == 1:
+		return Vector2(d.ry, d.rx)
+	return Vector2(d.rx, d.ry)
+
 func rebuild_ai_blocked() -> void:
 	ai_blocked.resize(w * h)
 	ai_blocked.fill(0)
@@ -209,12 +219,9 @@ func rebuild_ai_blocked() -> void:
 	for d in decos:
 		if not d.solid:
 			continue
-		# нечётный rot (1/3): мебель развёрнута — rx/ry меняются осями
-		var rx := d.rx
-		var ry := d.ry
-		if d.rot % 2 == 1:
-			rx = d.ry
-			ry = d.rx
+		var ext := deco_extents(d)
+		var rx := ext.x
+		var ry := ext.y
 		var x0 := int(floor(d.x - rx - 0.5))
 		var x1 := int(ceil(d.x + rx + 0.5))
 		var y0 := int(floor(d.y - ry - 0.5))

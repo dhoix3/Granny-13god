@@ -44,6 +44,7 @@ var shape_node: CollisionShape3D
 
 # --- парящий предмет (вместо рук) ---
 var held_id := 0
+var _held_vis_synced := false
 var item_root: Node3D
 var _item_nodes: Dictionary = {}
 var _appear_k := 1.0
@@ -140,8 +141,13 @@ func _imat(name: String) -> StandardMaterial3D:
 		_item_mat_cache[name] = Mats.mat(name)
 	return _item_mat_cache[name]
 
-func _build_item_models(slot: Node3D) -> void:
+func _build_item_models(slot: Node3D, reg: Dictionary = {}, for_player := true) -> void:
 	# Каждая модель предмета — компактный узел перед камерой.
+	# reg — реестр id->узел; копия для пола (for_player=false) пишется в
+	# СВОЙ словарь и никогда не должна попадать в _item_nodes игрока
+	# (иначе tmp.queue_free() освободит узлы реестра игрока).
+	if for_player:
+		reg = _item_nodes
 	var brass := _imat("brass")
 	var metal := _imat("metal")
 	var red := _imat("red")
@@ -162,7 +168,7 @@ func _build_item_models(slot: Node3D) -> void:
 	_part(key, BoxMesh.new(), Vector3(0.024, -0.004, 0.0), brass, Vector3(0.05, 0.006, 0.014))
 	_part(key, BoxMesh.new(), Vector3(0.038, -0.008, 0.0), brass, Vector3(0.012, 0.012, 0.010))
 	slot.add_child(key)
-	_item_nodes[1] = key
+	reg[1] = key
 
 	# МОНТИРОВКА (2)
 	var crow := Node3D.new()
@@ -171,7 +177,7 @@ func _build_item_models(slot: Node3D) -> void:
 	_part(crow, BoxMesh.new(), Vector3(-0.135, 0.014, 0.0), red, Vector3(0.045, 0.020, 0.018), Vector3(0.0, 0.0, 0.6))
 	_part(crow, BoxMesh.new(), Vector3(0.132, 0.010, 0.0), red, Vector3(0.030, 0.016, 0.016), Vector3(0.0, 0.0, -0.5))
 	slot.add_child(crow)
-	_item_nodes[2] = crow
+	reg[2] = crow
 
 	# ЗАПИСКА / ЗАПИСКА-2 / ФОТО (3, 13, 14)
 	for trio in [[3, 0.0], [13, 0.05], [14, -0.04]]:
@@ -181,35 +187,35 @@ func _build_item_models(slot: Node3D) -> void:
 		_part(np, plane, Vector3.ZERO, paper, Vector3.ONE, Vector3(-PI * 0.5 + 0.25, 0.0, float(trio[1])))
 		_part(np, plane, Vector3(0.004, 0.004, 0.006), paper, Vector3(0.92, 0.92, 1.0), Vector3(-PI * 0.5 + 0.35, 0.08, float(trio[1]) + 0.05))
 		slot.add_child(np)
-		_item_nodes[int(trio[0])] = np
+		reg[int(trio[0])] = np
 
 	# МОЛОКО (4)
 	var milk := Node3D.new()
 	_part(milk, _cyl_mesh(0.030, 0.034, 0.13, 12), Vector3.ZERO, white)
 	_part(milk, _cyl_mesh(0.018, 0.024, 0.03, 10), Vector3(0.0, 0.078, 0.0), white)
 	slot.add_child(milk)
-	_item_nodes[4] = milk
+	reg[4] = milk
 
 	# БАТАРЕЙКА (5)
 	var bat := Node3D.new()
 	_part(bat, _cyl_mesh(0.016, 0.016, 0.085, 12), Vector3.ZERO, black, Vector3.ONE, Vector3(0.0, 0.0, PI * 0.5))
 	_part(bat, _cyl_mesh(0.006, 0.006, 0.01, 8), Vector3(0.046, 0.0, 0.0), brass, Vector3.ONE, Vector3(0.0, 0.0, PI * 0.5))
 	slot.add_child(bat)
-	_item_nodes[5] = bat
+	reg[5] = bat
 
 	# БИНТ (6)
 	var band := Node3D.new()
 	_part(band, _cyl_mesh(0.034, 0.034, 0.05, 14), Vector3.ZERO, white, Vector3.ONE, Vector3(0.0, 0.0, PI * 0.5))
 	_part(band, _cyl_mesh(0.010, 0.010, 0.02, 8), Vector3(0.0, 0.0, 0.0), paper, Vector3.ONE, Vector3(0.0, 0.0, PI * 0.5))
 	slot.add_child(band)
-	_item_nodes[6] = band
+	reg[6] = band
 
 	# БУТЫЛКА (7)
 	var bot := Node3D.new()
 	_part(bot, _cyl_mesh(0.030, 0.033, 0.15, 12), Vector3(0.0, 0.02, 0.0), glass)
 	_part(bot, _cyl_mesh(0.012, 0.024, 0.06, 10), Vector3(0.0, 0.12, 0.0), glass)
 	slot.add_child(bot)
-	_item_nodes[7] = bot
+	reg[7] = bot
 
 	# АРБАЛЕТ (8): ложа с прикладом, направляющая, дуги, тетива, курок,
 	# прицел; заряженный болт лежит на направляющей (анимируется в _process)
@@ -226,24 +232,28 @@ func _build_item_models(slot: Node3D) -> void:
 		_part(cb, BoxMesh.new(), Vector3(sx * 0.140, 0.050, -0.150), metal, Vector3(0.055, 0.013, 0.014), Vector3(0.0, 0.0, sx * 0.9))
 		_part(cb, BoxMesh.new(), Vector3(sx * 0.012, 0.048, -0.228), brass, Vector3(0.03, 0.020, 0.012))
 	# тетива: два сегмента от наконечников дуг к срединному замку
-	_cb_str_l = _part(cb, BoxMesh.new(), Vector3(-0.070, 0.048, -0.20), paper, Vector3(0.004, 0.004, 0.16))
-	_cb_str_r = _part(cb, BoxMesh.new(), Vector3(0.070, 0.048, -0.20), paper, Vector3(0.004, 0.004, 0.16))
+	var sl_ref := _part(cb, BoxMesh.new(), Vector3(-0.070, 0.048, -0.20), paper, Vector3(0.004, 0.004, 0.16))
+	var sr_ref := _part(cb, BoxMesh.new(), Vector3(0.070, 0.048, -0.20), paper, Vector3(0.004, 0.004, 0.16))
 	# спусковой крючок с.guard-скобой и прицел
 	_part(cb, BoxMesh.new(), Vector3(0.0, -0.024, 0.02), brass, Vector3(0.008, 0.024, 0.010), Vector3(0.5, 0.0, 0.0))
 	_part(cb, BoxMesh.new(), Vector3(0.0, -0.044, 0.01), metal, Vector3(0.016, 0.014, 0.05))
 	_part(cb, BoxMesh.new(), Vector3(0.0, 0.036, -0.02), brass, Vector3(0.006, 0.014, 0.006))
 	# болт на направляющей: виден, когда арбалет заряжен
-	_cb_bolt = Node3D.new()
-	_part(_cb_bolt, _cyl_mesh(0.0042, 0.0042, 0.155, 8), Vector3(0.0, 0.028, -0.055), metal, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
-	_part(_cb_bolt, _cyl_mesh(0.0035, 0.0005, 0.02, 8), Vector3(0.0, 0.028, -0.140), paper, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
-	_part(_cb_bolt, BoxMesh.new(), Vector3(0.0, 0.028, 0.020), red, Vector3(0.018, 0.0035, 0.030))
+	var bolt_ref := Node3D.new()
+	_part(bolt_ref, _cyl_mesh(0.0042, 0.0042, 0.155, 8), Vector3(0.0, 0.028, -0.055), metal, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
+	_part(bolt_ref, _cyl_mesh(0.0035, 0.0005, 0.02, 8), Vector3(0.0, 0.028, -0.140), paper, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
+	_part(bolt_ref, BoxMesh.new(), Vector3(0.0, 0.028, 0.020), red, Vector3(0.018, 0.0035, 0.030))
 	var f1 := BoxMesh.new()
-	_part(_cb_bolt, f1, Vector3(0.006, 0.036, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, 0.35))
-	_part(_cb_bolt, f1, Vector3(-0.006, 0.036, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, -0.35))
-	cb.add_child(_cb_bolt)
+	_part(bolt_ref, f1, Vector3(0.006, 0.036, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, 0.35))
+	_part(bolt_ref, f1, Vector3(-0.006, 0.036, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, -0.35))
+	cb.add_child(bolt_ref)
 	slot.add_child(cb)
-	_item_nodes[8] = cb
-	_cb_root = cb
+	reg[8] = cb
+	if for_player:
+		_cb_bolt = bolt_ref
+		_cb_str_l = sl_ref
+		_cb_str_r = sr_ref
+		_cb_root = cb
 
 	# ДАРТ (9): древко, стальной наконечник, три красных оперения
 	var dart := Node3D.new()
@@ -254,14 +264,14 @@ func _build_item_models(slot: Node3D) -> void:
 	_part(dart, BoxMesh.new(), Vector3(0.007, -0.005, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, 2.1))
 	_part(dart, BoxMesh.new(), Vector3(-0.007, -0.005, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, -2.1))
 	slot.add_child(dart)
-	_item_nodes[9] = dart
+	reg[9] = dart
 
 	# КЛЮЧ ОТ МАШИНЫ (11)
 	var ckey := Node3D.new()
 	_part(ckey, BoxMesh.new(), Vector3(0.0, 0.0, 0.0), black, Vector3(0.016, 0.008, 0.05))
 	_part(ckey, BoxMesh.new(), Vector3(0.0, -0.004, -0.036), brass, Vector3(0.014, 0.004, 0.026))
 	slot.add_child(ckey)
-	_item_nodes[11] = ckey
+	reg[11] = ckey
 
 	# АККУМУЛЯТОР (12)
 	var acc := Node3D.new()
@@ -269,7 +279,7 @@ func _build_item_models(slot: Node3D) -> void:
 	_part(acc, _cyl_mesh(0.010, 0.010, 0.02, 8), Vector3(-0.04, 0.062, 0.0), brass)
 	_part(acc, _cyl_mesh(0.010, 0.010, 0.02, 8), Vector3(0.04, 0.062, 0.0), brass)
 	slot.add_child(acc)
-	_item_nodes[12] = acc
+	reg[12] = acc
 
 	# МИШКА (15)
 	var ted := Node3D.new()
@@ -291,13 +301,39 @@ func _build_item_models(slot: Node3D) -> void:
 	for sx in [-1.0, 1.0]:
 		_limb(ted, 0.008, Vector3(sx * 0.026, 0.006, -0.012), Vector3(sx * 0.034, -0.010, -0.028), fur)
 	slot.add_child(ted)
-	_item_nodes[15] = ted
+	reg[15] = ted
+
+	# до первого set_held ни одна модель не видна (пустые руки = ничего)
+	for nid in reg:
+		(reg[nid] as Node3D).visible = false
+
+# Копия модели предмета для пола (дроп/спавн ground item): строится
+# отдельно, held-узлы арбалета игрока не затрагивает.
+func spawn_item_model(id: int, parent: Node3D) -> Node3D:
+	var tmp := Node3D.new()
+	var reg := {}
+	_build_item_models(tmp, reg, false)
+	var src: Node3D = reg.get(id)
+	if src == null:
+		tmp.queue_free()
+		return null
+	tmp.remove_child(src)
+	parent.add_child(src)
+	src.visible = true
+	tmp.queue_free()
+	return src
 
 func set_held(id: int) -> void:
 	id = int(id) if _item_nodes.has(int(id)) else 0
-	if id == held_id:
+	if id == held_id and _held_vis_synced:
 		return
 	held_id = id
+	# виден ТОЛЬКО выбранный предмет (регрессия: раньше светились все модели)
+	for nid in _item_nodes:
+		var node: Node3D = _item_nodes[nid]
+		if node != null:
+			node.visible = int(nid) == id
+	_held_vis_synced = true
 	_appear_k = 0.0  # анимация появления нового предмета
 	if id == 8:
 		_cb_draw = 1.0  # арбалет берём заряженным

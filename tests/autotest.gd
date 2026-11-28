@@ -248,12 +248,12 @@ func run(pgame: GrannyGame) -> void:
 	_check(g.dart_ammo == 1, "dart consumed from crossbow ammo")
 	# стрела с пола заряжает арбалет (пол чист от предыдущих дропов)
 	g.clear_ground_items()
-	g.spawn_ground_item(Items.DART, 0, 15.6, 27.1)
+	g.spawn_ground_item(Items.DART, 0, 15.6, 26.4)  # точка на полу (не в стене)
 	g.take_ground_item(0)
 	_check(g.dart_ammo == 2 and g.held_item == Items.CROSSBOW, "floor dart reloads crossbow")
 	# арбалет полон — стрела остаётся лежать
 	g.dart_ammo = 3
-	g.spawn_ground_item(Items.DART, 0, 15.6, 27.1)
+	g.spawn_ground_item(Items.DART, 0, 15.6, 26.4)  # точка на полу (не в стене)
 	g.take_ground_item(0)
 	_check(g.dart_ammo == 3 and g.ground_items.size() == 1, "full crossbow leaves dart on floor")
 	g.clear_ground_items()
@@ -868,13 +868,16 @@ func run(pgame: GrannyGame) -> void:
 			"item_drop", "house_settle", "window_scratch", "floor_creak2", "music_return",
 			"wind_loop", "cellar_loop", "attic_loop", "music_tension", "music_chase"]:
 		_check(Audio.streams.has(snd), "overhaul sound present: " + snd)
-	# профили качества: нормальные карты включаются/выключаются
+	# профили качества: нормальные карты включаются/выключаются, причём
+	# РЕГРЕССИЯ-фикс: один и тот же экземпляр мутируется на месте —
+	# пересоздание кэша не обновляло уже созданные меши/руки
 	Mats.set_quality(0)
 	var low_q: StandardMaterial3D = Mats.mat("wood")
+	_check(not low_q.normal_enabled, "quality low disables normal maps")
 	Mats.set_quality(2)
 	var hi_q: StandardMaterial3D = Mats.mat("wood")
-	_check(not low_q.normal_enabled, "quality low disables normal maps")
 	_check(hi_q.normal_enabled, "quality high enables normal maps")
+	_check(hi_q == low_q, "quality mutates same material instance")
 	# парящий предмет: модели построены, видна только удерживаемая
 	g.player.set_held(Items.CROSSBOW)
 	await _frames(2)
@@ -971,6 +974,390 @@ func run(pgame: GrannyGame) -> void:
 	avg /= float(times.size())
 	var p95: float = times[int(times.size() * 0.95)]
 	print("AUTOTEST perf frame_ms avg=%.2f p95=%.2f" % [avg, p95])
+
+	# ================= РЕГРЕССИИ ГЛУБОКОГО ИСПРАВЛЕНИЯ =================
+
+	# --- РЕГРЕССИЯ 1: видна ТОЛЬКО модель удерживаемого предмета ---
+
+	g.diff_index = 1
+	g.start_game()
+	g.diff.god_mode = true
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	await _frames(3)
+	g.player.set_held(0)
+	await _frames(1)
+	var any_vis := false
+	for nid in g.player._item_nodes:
+		if (g.player._item_nodes[nid] as Node3D).visible:
+			any_vis = true
+	_check(not any_vis and not g.player.item_root.visible, "empty hands show no item model")
+	for mid in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]:
+		g.player.set_held(mid)
+		await _frames(1)
+		_check(g.player._item_nodes.has(mid) and (g.player._item_nodes[mid] as Node3D).visible,
+			"item %d model visible" % mid)
+		var others := false
+		for nid in g.player._item_nodes:
+			if int(nid) != mid and (g.player._item_nodes[nid] as Node3D).visible:
+				others = true
+		_check(not others, "item %d hides all other models" % mid)
+	# интеграция с give_item (путь подбора из контейнера)
+	g.player.set_held(0)
+	g.give_item(Items.KEY)
+	_check(g.player._item_nodes.has(1) and (g.player._item_nodes[1] as Node3D).visible
+		and g.player.held_id == 1, "give_item shows only key model")
+	g.player.set_held(0)
+	g.held_item = Items.NONE
+
+	# --- РЕГРЕССИЯ 2: одноразовые эффекты не срабатывают повторно ---
+
+	g.diff_index = 1
+	g.start_game()
+	g.diff.god_mode = true
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	g.clear_ground_items()
+	# батарейка: подбор даёт заряд, дроп+подбор — НЕ даёт второй
+	g.player.battery = 0.2
+	g.give_item(Items.BATTERY)
+	_check(absf(g.player.battery - 0.75) < 0.001, "battery effect applies on first pickup")
+	g.drop_held(true)
+	_check(g.ground_items.size() == 1 and bool(g.ground_items[0].get("fx", false)),
+		"used battery keeps fx flag on floor")
+	g.player.battery = 0.1
+	g.take_ground_item(0)
+	_check(absf(g.player.battery - 0.1) < 0.001, "re-picking used battery gives no second effect")
+	g.clear_ground_items()
+	# бинт: аналогично
+	g.player.health = 0.4
+	g.give_item(Items.BANDAGE)
+	_check(absf(g.player.health - 0.9) < 0.001, "bandage effect applies on first pickup")
+	g.drop_held(true)
+	g.player.health = 0.3
+	g.take_ground_item(0)
+	_check(absf(g.player.health - 0.3) < 0.001, "re-picking used bandage gives no second effect")
+	g.clear_ground_items()
+	# фото: +1 день только один раз за экземпляр
+	g.photo_taken = false
+	var rmd0 := g.max_days
+	g.give_item(Items.PHOTO)
+	_check(g.max_days == rmd0 + 1 and g.photo_taken, "photo extends days once")
+	g.drop_held(true)
+	g.take_ground_item(0)
+	_check(g.max_days == rmd0 + 1, "re-picking photo does not extend days again")
+	g.photo_taken = false
+	g.max_days = rmd0
+	g.clear_ground_items()
+	# арбалет: повторное взятие НЕ обнуляет найденные болты
+	g.give_item(Items.CROSSBOW)
+	_check(g.dart_ammo == 0, "fresh crossbow arrives empty")
+	g.dart_ammo = 2
+	g.drop_held(true)
+	g.take_ground_item(0)
+	_check(g.dart_ammo == 2, "re-picking crossbow keeps found darts")
+	g.clear_ground_items()
+	# свежая батарейка при полной батарее остаётся «свежей» для будущего
+	g.player.battery = 1.0
+	g.give_item(Items.BATTERY)
+	_check(not g.held_fx_used, "battery at full charge stays fresh for later")
+	g.drop_held(true)
+	g.clear_ground_items()
+
+	# --- РЕГРЕССИЯ 3: сохранение на лестнице восстанавливает высоту ---
+
+	var rs0: Dictionary = HousePlan.PLAN["stairs"][0]
+	var rlva: LevelData = g.world.levels[int(rs0["from_lv"])]
+	var rlvb: LevelData = g.world.levels[int(rs0["to_lv"])]
+	var wfa: Array = rs0["w_from"]
+	var wta: Array = rs0["w_to"]
+	var rpa := Vector2(float(wfa[0]) + rlva.origin.x, float(wfa[1]) + rlva.origin.z)
+	var rpb := Vector2(float(wta[0]) + rlvb.origin.x, float(wta[1]) + rlvb.origin.z)
+	var rmidw := rpa.lerp(rpb, 0.45)
+	var rmidl := Vector2(rmidw.x - rlva.origin.x, rmidw.y - rlva.origin.z)
+	g.player.place_at(0, rmidl.x, rmidl.y, 0.0)
+	var rey := lerpf(rlva.origin.y, rlvb.origin.y, 0.45)
+	g.player.global_position.y = rey
+	g.player.velocity = Vector3.ZERO
+	await _frames(2)
+	g.clear_ground_items()
+	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[1]), "save on stairs writes slot2")
+	# «забыли» высоту: поставить на пол и загрузить — высота вернётся
+	g.player.place_at(0, 24.5, 27.5, 0.0)
+	await _frames(1)
+	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[1]), "load from stair save works")
+	_check(g.player.level == 0 or g.player.level == 1, "stairs load keeps logical level")
+	var restored_y := g.player.global_position.y
+	_check(absf(restored_y - rey) < 0.45,
+		"stairs save restores height (y=%.2f vs %.2f)" % [restored_y, rey])
+	# после загрузки игрок ДОХОДИТ до чердака физикой (переход работает)
+	var reached := false
+	for i in 14:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 1:
+			reached = true
+			break
+	_check(reached, "after stair save/load player still walks up to attic")
+	# сохранение НА ПОЛУ не поднимает игрока в воздух
+	g.player.place_at(1, 12.5, 8.5, 0.0)
+	await _frames(2)
+	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[1]), "save on attic floor")
+	g.player.global_position.y += 2.0
+	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[1]), "load floor save")
+	_check(g.player.global_position.y < rlvb.origin.y + 0.6, "floor save does not float player")
+
+	# --- РЕГРЕССИЯ 3b: Гренни в середине марша фиксируется у конца ---
+
+	g.diff_index = 1
+	g.start_game()
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	var rgr = g.granny
+	rgr.spawn(g.world.levels[0], 10.5, 2.75, 0.0)
+	rgr.state = GrannyAI.CLIMB
+	rgr.stair_wish = 1
+	rgr.stair_stage = 1
+	rgr.stair_rev = false
+	rgr.stair_fl = 0
+	rgr.stair_tl = 1
+	rgr.stair_a = rpa
+	rgr.stair_b = rpb
+	rgr.stair_y0 = rlva.origin.y
+	rgr.stair_y1 = rlvb.origin.y
+	# точка на 45% марша — ближе к началу (дом)
+	rgr.x = rmidw.x - rlva.origin.x
+	rgr.y = rmidw.y - rlva.origin.z
+	rgr.stair_world_y = lerpf(rgr.stair_y0, rgr.stair_y1, 0.45)
+	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[0]), "granny mid-march save writes slot1")
+	_check(rgr.stair_stage == 0 and rgr.level == 0, "granny snapped to nearer march end (house side)")
+	var gr_to_a := Vector2(rgr.x + rlva.origin.x - rpa.x, rgr.y + rlva.origin.z - rpa.y).length()
+	_check(gr_to_a < 0.35, "granny rests at march start point (d=%.2f)" % gr_to_a)
+	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[0]), "load granny mid-march save")
+	_check(g.granny.level == 0, "granny restored on house level")
+	_check(g.granny.stair_wish == 1, "granny keeps stair wish after load")
+
+	# --- РЕГРЕССИЯ 4: единые габариты повёрнутой мебели ---
+
+	var deco_count := 0
+	var ext_bad := 0
+	for lvx in g.world.levels:
+		for rd in lvx.decos:
+			var rext: Vector2 = lvx.deco_extents(rd)
+			if rd.rot % 2 == 1:
+				if absf(rext.x - rd.ry) > 0.001 or absf(rext.y - rd.rx) > 0.001:
+					ext_bad += 1
+			else:
+				if absf(rext.x - rd.rx) > 0.001 or absf(rext.y - rd.ry) > 0.001:
+					ext_bad += 1
+			deco_count += 1
+	_check(ext_bad == 0, "deco_extents correct for every rotation")
+	_check(deco_count > 100, "deco_extents covers all furniture (%d)" % deco_count)
+
+	# --- РЕГРЕССИЯ 5: подбор только перед игроком и по прямой видимости ---
+
+	g.diff_index = 1
+	g.start_game()
+	g.diff.god_mode = true
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	g.clear_ground_items()
+	g.player.place_at(0, 4.5, 19.2, -PI * 0.5)  # спальня, лицом к северной стене
+	await _frames(2)
+	var rlv: LevelData = g.world.levels[0]
+	var rpos := g.player_local()
+	# стена к северу в ~2 м: по ту сторону предмет — подбирать НЕЛЬЗЯ
+	var rwd := 0.4
+	while rwd < 3.5 and not rlv.solid_at(rpos.x, rpos.y - rwd):
+		rwd += 0.2
+	_check(rlv.solid_at(rpos.x, rpos.y - rwd), "wall found north of player at %.1f m" % rwd)
+	var item_bx := rpos.x
+	var item_by := rpos.y - rwd - 0.9
+	if not rlv.solid_at(item_bx, item_by):
+		g.spawn_ground_item(Items.KEY, 0, item_bx, item_by)
+		var idxw: int = g.ground_items.size() - 1
+		g.update_target_scan()
+		_check(not (g.target_kind == 10 and g.target_obj == idxw), "item behind wall is not pickable")
+		g.clear_ground_items()
+	# предмет ПОЗАДИ игрока — не подбирается
+	g.spawn_ground_item(Items.KEY, 0, rpos.x, rpos.y + 1.6)
+	var idxb: int = g.ground_items.size() - 1
+	g.update_target_scan()
+	_check(not (g.target_kind == 10 and g.target_obj == idxb), "item behind player is not pickable")
+	g.clear_ground_items()
+	# предмет ПЕРЕДИ игроком по прямой — подбирается
+	g.player.angle = PI * 0.5  # лицом на юг (в комнату)
+	var rfx := rpos.x + cos(g.player.angle) * 1.5
+	var rfy := rpos.y + sin(g.player.angle) * 1.5
+	if not rlv.solid_at(rfx, rfy):
+		g.spawn_ground_item(Items.KEY, 0, rfx, rfy)
+		var idxf: int = g.ground_items.size() - 1
+		g.update_target_scan()
+		_check(g.target_kind == 10 and g.target_obj == idxf, "item in front is pickable")
+		# закрытая дверь между игроком и предметом блокирует подбор
+		var rdoor = null
+		for rdd in rlv.doors:
+			if not rdd.front and Vector2(rdd.x + 0.5 - rpos.x, rdd.y + 0.5 - rpos.y).length() < 2.0:
+				rdoor = rdd
+				break
+		if rdoor != null and Vector2(rdoor.x + 0.5 - rfx, rdoor.y + 0.5 - rfy).length() < 1.6:
+			var was_open: bool = rdoor.open
+			rdoor.open = false
+			g.update_target_scan()
+			_check(not (g.target_kind == 10 and g.target_obj == idxf), "item behind closed door is not pickable")
+			rdoor.open = was_open
+	g.clear_ground_items()
+
+	# --- РЕГРЕССИЯ 6: указатели тача сбрасываются при выходе из PLAY ---
+
+	var rtc := TouchControls.new()
+	g.add_child(rtc)
+	rtc.setup(g)
+	await _frames(1)
+	rtc.joy_idx = 3
+	rtc.joy_vec = Vector2(1.0, 0.0)
+	rtc.look_idx = 5
+	rtc._pressed = {2: "E"}
+	g.touch_e = true
+	g.touch_run = true
+	g.touch_aim = true
+	g.touch_look_enabled = true
+	g._set_state(g.STATE_PAUSE)
+	await _frames(2)
+	_check(rtc.joy_idx == -1 and rtc.joy_vec == Vector2.ZERO and rtc.look_idx == -1
+		and rtc._pressed.is_empty(), "touch pointers reset on pause")
+	_check(not g.touch_e and not g.touch_run and not g.touch_aim
+		and not g.touch_look_enabled, "touch hold flags reset on pause")
+	g._set_state(g.STATE_PLAY)
+	rtc.queue_free()
+	await _frames(1)
+
+	# --- РЕГРЕССИЯ 7: смена качества обновляет живую сцену на лету ---
+
+	var rlamp: OmniLight3D = null
+	for l in g.world.lamp_lights:
+		if is_instance_valid(l):
+			rlamp = l
+			break
+	_check(rlamp != null, "baked rlamp found for quality test")
+	var rwood: GeometryInstance3D = null
+	var qstack: Array[Node] = [g.world._house]
+	while not qstack.is_empty():
+		var nd: Node = qstack.pop_back()
+		if nd is GeometryInstance3D and nd.has_meta("mat") and str(nd.get_meta("mat")) == "wood":
+			rwood = nd
+			break
+		for c in nd.get_children():
+			qstack.push_back(c)
+	_check(rwood != null, "baked wood mesh with mat meta found")
+	var q_before := g.settings.quality
+	g.settings.quality = 0
+	g._apply_settings_live(4)
+	_check(Mats.quality() == 0, "quality setting applies")
+	_check(rwood.material_override != null and not rwood.material_override.normal_enabled,
+		"quality low re-applied to baked mesh live")
+	_check(rlamp != null and not rlamp.shadow_enabled, "quality low disables rlamp shadow live")
+	g.settings.quality = 2
+	g._apply_settings_live(4)
+	_check(rwood.material_override.normal_enabled, "quality high re-applied to baked mesh live")
+	_check(rlamp.shadow_enabled, "quality high re-enables rlamp shadow live")
+	g.settings.quality = q_before
+	g._apply_settings_live(4)
+
+	# --- РЕГРЕССИЯ 8: повреждённые поля сейва не роняют игру; атомарная запись ---
+
+	var bad_state := {
+		"meta": {},
+		"state": {
+			"version": 2, "diff_index": "abc", "day": -5, "max_days": 0,
+			"play_time": "xyz", "deaths": null, "lock4": "yes", "locks": [1, "x", null, 7],
+			"held_item": 42, "dart_ammo": 99,
+			"player": {"level": 9, "x": null, "y": "junk", "angle": [], "health": 42.0, "h": "nope"},
+			"granny": [1, 2, 3], "cat": "nope",
+			"containers": [7, {"lv": 2, "x": 1, "y": 1, "item": 4, "s": true}, null],
+			"open_doors": [1, 2, {"lv": 0, "x": 999, "y": -5}],
+			"armed_traps": ["bad", 5.5, {"lv": 0, "x": 15.5, "y": 3.5}],
+			"ground_items": [{"id": 3, "lv": 0, "x": 2.0, "y": 2.0, "fx": "yes"}, 42],
+		},
+	}
+	var sd := DirAccess.open("user://")
+	if sd != null:
+		sd.make_dir_recursive("saves")
+	var bf := FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
+	bf.store_string(JSON.stringify(bad_state))
+	bf.close()
+	var bad_loaded: bool = SaveSystem.load_run(g, SaveSystem.SLOTS[2])
+	_check(bad_loaded, "malformed-but-valid save loads without crash")
+	_check(g.player.level >= 0 and g.player.level <= 3, "malformed player level clamped")
+	_check(g.player.health > 0.0 and g.player.health <= 1.0, "malformed health clamped")
+	_check(g.max_days >= 1, "malformed max_days clamped")
+	_check(not g.lock4, "malformed bool field defaults false")
+	_check(g.dart_ammo == 3, "malformed dart ammo clamped to max")
+	_check(g.state == g.STATE_PLAY, "malformed load enters play state")
+	_check(g.granny.level >= 0 and g.granny.level <= 3, "malformed granny level clamped")
+	# атомарная запись: tmp-файл не остаётся после сейва
+	g.diff_index = 1
+	g.start_game()
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[2]), "atomic save writes slot3")
+	var sdir := DirAccess.open("user://saves")
+	_check(sdir != null and not sdir.file_exists("slot3.json.tmp"), "no leftover tmp file after save")
+	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "renamed atomic save loads back")
+
+	# --- РЕГРЕССИЯ 9: выброшенные предметы — 3D-модели на полу и на рампе ---
+
+	g.clear_ground_items()
+	g.player.place_at(0, 15.5, 15.5, 0.0)
+	await _frames(2)
+	g.give_item(Items.KEY)
+	await _frames(1)
+	g.drop_held(true)
+	_check(g.ground_items.size() == 1, "drop creates ground item")
+	var rnode: Node3D = g.ground_items[0]["node"]
+	var mesh_count := 0
+	var billboard_found := false
+	var gstack: Array[Node] = [rnode]
+	while not gstack.is_empty():
+		var nd3: Node = gstack.pop_back()
+		if nd3 is MeshInstance3D:
+			mesh_count += 1
+			var mo3 = (nd3 as MeshInstance3D).material_override
+			if mo3 != null and (mo3 as StandardMaterial3D).billboard_mode != BaseMaterial3D.BILLBOARD_DISABLED:
+				billboard_found = true
+		for c in nd3.get_children():
+			gstack.push_back(c)
+	_check(mesh_count >= 3, "dropped key uses 3D model (meshes=%d)" % mesh_count)
+	_check(not billboard_found, "dropped item has no billboard quad")
+	_check(absf(rnode.position.y - 0.12) < 0.2, "ground item rests at floor height")
+	# предмет на рампе лестницы лежит НА РАМПЕ, а не на уровне этажа
+	var ramp_ok: bool = g.spawn_ground_item(Items.KEY, 0, rmidl.x, rmidl.y)
+	_check(ramp_ok, "item spawns on stair ramp tile")
+	if ramp_ok:
+		var rgy: float = g.ground_items[g.ground_items.size() - 1]["node"].position.y - rlva.origin.y
+		_check(absf(rgy - rey) < 0.55, "ground item height follows ramp (y=%.2f)" % rgy)
+	# ни один тайл шахты не даёт предмету «висеть» на высоте этажа
+	var shaft_bad := 0
+	for st in rlva.stair_tiles:
+		var cx := float(st.x) + 0.5
+		var cy := float(st.y) + 0.5
+		var abx := rpb.x - rpa.x
+		var aby := rpb.y - rpa.y
+		var ll := abx * abx + aby * aby
+		if ll < 0.01:
+			continue
+		var tt := clampf(((cx - rpa.x) * abx + (cy - rpa.y) * aby) / ll, 0.0, 1.0)
+		if tt < 0.2 or tt > 0.8:
+			continue
+		var ok_spawn: bool = g.spawn_ground_item(Items.KEY, 0, cx, cy)
+		if not ok_spawn:
+			continue
+		var rrel: float = g.ground_items[g.ground_items.size() - 1]["node"].position.y - rlva.origin.y
+		if rrel < 0.35:
+			shaft_bad += 1
+	_check(shaft_bad == 0, "no ground item floats at floor height mid-shaft")
+	g.clear_ground_items()
 
 	# Даём дереву освободить отложенные ресурсы и таймеры перед выходом.
 	await _frames(10)

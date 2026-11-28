@@ -21,39 +21,28 @@ static func set_quality(q: int) -> void:
 	if q == _quality and not _mats.is_empty():
 		return
 	_quality = q
-	_mats.clear()
+	# Уже выданные материалы мутируются НА МЕСТЕ: сотни узлов сцены
+	# ссылаются на эти же экземпляры StandardMaterial3D — пересоздание
+	# кэша не обновило бы ничего (проблема «качество меняется только у
+	# новых объектов»). Повторная конфигурация включает/выключает
+	# normal-карты и анизотропию у всех живых материалов.
+	for name in _mats:
+		_configure(_mats[name], name)
 	_texs.clear()
 
-static func quality() -> int:
-	return _quality
-
-static func tex(name: String) -> Texture2D:
-	if _texs.has(name):
-		return _texs[name]
-	var t: Texture2D = load("res://assets/tex/%s.png" % name)
-	if t == null:
-		t = load("res://assets/tex/plaster.png")
-	_texs[name] = t
-	return t
-
-static func ntex(name: String) -> Texture2D:
-	if _quality == 0:
-		return null
-	if _texs.has(name + "_n"):
-		return _texs[name + "_n"]
-	var t: Texture2D = load("res://assets/tex/%s_n.png" % name)
-	_texs[name + "_n"] = t  # может быть null — нет карты у этой поверхности
-	return t
-
-static func mat(name: String) -> StandardMaterial3D:
-	if _mats.has(name):
-		return _mats[name]
-	var m := StandardMaterial3D.new()
+static func _configure(m: StandardMaterial3D, name: String) -> void:
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC if _quality >= 1 else BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	m.roughness = 0.82
-	# Оболочка (стены/полы/потолки) красится вершинным AO — включаем
-	# vertex-цвета сразу у всех материалов оболочки.
-	m.vertex_color_use_albedo = true
+	m.metallic = 0.0
+	m.normal_enabled = false
+	m.normal_texture = null
+	m.emission_enabled = false
+	m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	m.cull_mode = BaseMaterial3D.CULL_BACK
+	m.uv1_scale = Vector3.ONE
+	m.albedo_texture = null
+	m.albedo_color = Color.WHITE
+	m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
 	match name:
 		"wood":
 			m.albedo_texture = tex("wood_floor")
@@ -260,6 +249,36 @@ static func mat(name: String) -> StandardMaterial3D:
 			m.roughness = 1.0
 		_:
 			m.albedo_color = Color(0.6, 0.6, 0.6)
+
+static func quality() -> int:
+	return _quality
+
+static func tex(name: String) -> Texture2D:
+	if _texs.has(name):
+		return _texs[name]
+	var t: Texture2D = load("res://assets/tex/%s.png" % name)
+	if t == null:
+		t = load("res://assets/tex/plaster.png")
+	_texs[name] = t
+	return t
+
+static func ntex(name: String) -> Texture2D:
+	if _quality == 0:
+		return null
+	if _texs.has(name + "_n"):
+		return _texs[name + "_n"]
+	var t: Texture2D = load("res://assets/tex/%s_n.png" % name)
+	_texs[name + "_n"] = t  # может быть null — нет карты у этой поверхности
+	return t
+
+static func mat(name: String) -> StandardMaterial3D:
+	if _mats.has(name):
+		return _mats[name]
+	var m := StandardMaterial3D.new()
+	# Оболочка (стены/полы/потолки) красится вершинным AO — включаем
+	# vertex-цвета сразу у всех материалов оболочки.
+	m.vertex_color_use_albedo = true
+	_configure(m, name)
 	_mats[name] = m
 	return m
 

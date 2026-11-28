@@ -18,6 +18,7 @@ const WALL_H := 2.60
 
 var levels: Array[LevelData] = []
 var roots: Array[Node3D] = []
+var _house: Node3D = null
 
 var door_entries: Array[Dictionary] = []
 var lock_meshes: Array[MeshInstance3D] = []
@@ -40,6 +41,7 @@ func build(_pseed := 0) -> void:
 	var inst: Node3D = scene.instantiate()
 	inst.name = "House"
 	add_child(inst)
+	_house = inst
 	for i in levels.size():
 		roots.append(inst.find_child("Level%d_*" % i, true, false))
 	_apply_materials(inst)
@@ -50,6 +52,15 @@ func build(_pseed := 0) -> void:
 	for lv in levels:
 		if lv.spiders.size() > 0:
 			_build_spiders(lv, get_root(lv.id))
+
+# Переприменить профили качества к запечённой сцене и свету БЕЗ
+# пересборки мира (смена качества в настройках во время игры).
+func apply_quality() -> void:
+	if _house != null:
+		_apply_materials(_house)
+	for l in lamp_lights:
+		if is_instance_valid(l):
+			l.shadow_enabled = Mats.quality() >= 2
 
 func get_root(id: int) -> Node3D:
 	if id < 0 or id >= roots.size() or roots[id] == null:

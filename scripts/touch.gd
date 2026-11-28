@@ -19,6 +19,24 @@ var look_idx := -1
 var _btns: Array[Dictionary] = []
 var _pressed: Dictionary = {}  # touch index -> button key (String)
 var _joy_k := 0.0  # сглаженное рисование джойстика
+var _was_active := false  # в прошлом кадре состояние было PLAY
+
+# Полный сброс активных указателей: при выходе из игрового состояния
+# (пауза/дневник/конец) release-события могли потеряться — иначе после
+# возврата «залипает» джойстик/осмотр/удержание кнопок.
+func reset_pointers() -> void:
+	_pressed.clear()
+	joy_idx = -1
+	joy_vec = Vector2.ZERO
+	look_idx = -1
+	_joy_k = 0.0
+	if game != null:
+		game.touch_e = false
+		game.touch_run = false
+		game.touch_aim = false
+		game.touch_look_enabled = false
+	if paint != null:
+		paint.queue_redraw()
 
 func setup(g: GrannyGame) -> void:
 	game = g
@@ -136,8 +154,14 @@ func _press(k: String, down: bool) -> void:
 func _process(dt: float) -> void:
 	visible = game != null and game.state == game.STATE_PLAY and not game.journal
 	if visible:
+		_was_active = true
 		_joy_k = lerpf(_joy_k, 1.0 if joy_idx != -1 else 0.0, dt * 10.0)
 		paint.queue_redraw()
+	elif _was_active:
+		# выход из PLAY (пауза, дневник, смерть, победа): сбросить все
+		# активные указатели и удержания, пока release-события не дошли
+		_was_active = false
+		reset_pointers()
 
 func _paint() -> void:
 	if not visible or paint == null:
