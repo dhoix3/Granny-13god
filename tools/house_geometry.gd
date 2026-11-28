@@ -40,7 +40,7 @@ func build(levels_in: Array[LevelData]) -> Node3D:
 		_build_decos(lv, root)
 		_build_lamps(lv, root)
 		_build_webs(lv, root)
-		_build_hatches(lv, root)
+		_build_stairs(lv, root)
 	return house
 
 
@@ -184,45 +184,40 @@ func _build_shell(lv: LevelData, root: Node3D) -> void:
 	var floor_body := StaticBody3D.new()
 	floor_body.name = "FloorCollision"
 	root.add_child(floor_body)
-	var fshape := BoxShape3D.new()
-	fshape.size = Vector3(lv.w, 0.20, lv.h)
-	var fcs := CollisionShape3D.new()
-	fcs.shape = fshape
-	fcs.position = Vector3(lv.w * 0.5, -0.10, lv.h * 0.5)
-	floor_body.add_child(fcs)
+	# визуальная плоскость пола/потолка: чердак чуть выше перекрытия дома,
+	# подвал — чуть ниже (чтобы соседние плоскости не мерцали друг о друга)
+	var floor_y := 0.015 if lv.id == 1 else 0.0
+	var ceil_y := WALL_H - 0.015 if lv.id == 3 else WALL_H
 
 	for y in lv.h:
 		for x in lv.w:
 			var t := lv.get_tile(x, y)
 			var opening := _is_opening(t)
 			if not LevelData.SOLID[t] or opening:
-				# floor
-				if t == LevelData.HOLE:
-					var hs := _st("hole")
-					_quad(hs, Vector3(x, 0.012, y), Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3.UP)
-				else:
+				# пол: шахты лестниц (HOLE) остаются открытыми — там ступени
+				if t != LevelData.HOLE:
 					var fmat := _floor_name(t, lv.id)
 					var fs := _st(fmat)
-					_quad(fs, Vector3(x, 0.0, y), Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3.UP, _uv_scale(fmat), _floor_ao(lv, x, y, 0.12))
-				# ceiling
-				var cs := _st("ceiling")
-				_quad(cs, Vector3(x, WALL_H, y), Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3.DOWN, _uv_scale("ceiling"), _floor_ao(lv, x, y, 0.10))
+					_quad(fs, Vector3(x, floor_y, y), Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3.UP, _uv_scale(fmat), _floor_ao(lv, x, y, 0.12))
+				# потолок: в шахтах открыт (сквозной проём на соседний этаж)
+				if t != LevelData.HOLE:
+					var cs := _st("ceiling")
+					_quad(cs, Vector3(x, ceil_y, y), Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3.DOWN, _uv_scale("ceiling"), _floor_ao(lv, x, y, 0.10))
+				# плинтусы по периметру комнат (жилые этажи)
+				if lv.id <= 1:
+					_build_skirting(lv, x, y, t, floor_y)
 			if LevelData.SOLID[t] and not opening:
 				var mat := _tile_mat(t)
 				var st := _st(mat)
 				# стены: тёмнее у пола (контактная тень), светлее у потолка
 				var wall_ao := [0.70, 0.85, 0.85, 0.70]
-				# north
 				var us := _uv_scale(mat)
 				if not LevelData.SOLID[lv.get_tile(x, y - 1)] or _is_opening(lv.get_tile(x, y - 1)):
 					_quad(st, Vector3(x + 1, 0, y), Vector3(-1, 0, 0), Vector3(0, WALL_H, 0), Vector3(0, 0, -1), us, wall_ao)
-				# south
 				if not LevelData.SOLID[lv.get_tile(x, y + 1)] or _is_opening(lv.get_tile(x, y + 1)):
 					_quad(st, Vector3(x, 0, y + 1), Vector3(1, 0, 0), Vector3(0, WALL_H, 0), Vector3(0, 0, 1), us, wall_ao)
-				# west
 				if not LevelData.SOLID[lv.get_tile(x - 1, y)] or _is_opening(lv.get_tile(x - 1, y)):
 					_quad(st, Vector3(x, 0, y), Vector3(0, 0, 1), Vector3(0, WALL_H, 0), Vector3(-1, 0, 0), us, wall_ao)
-				# east
 				if not LevelData.SOLID[lv.get_tile(x + 1, y)] or _is_opening(lv.get_tile(x + 1, y)):
 					_quad(st, Vector3(x + 1, 0, y + 1), Vector3(0, 0, -1), Vector3(0, WALL_H, 0), Vector3(1, 0, 0), us, wall_ao)
 				# collision
@@ -230,14 +225,277 @@ func _build_shell(lv: LevelData, root: Node3D) -> void:
 				cs2.shape = _box_shape
 				cs2.position = Vector3(x + 0.5, WALL_H * 0.5, y + 0.5)
 				wall_body.add_child(cs2)
+				# оконные рамы, подоконники и перемычка
+				_build_window_trim(lv, x, y, t)
 			if t == LevelData.DOOR:
 				_build_door(lv, root, x, y, false, wall_body)
 			elif t == LevelData.FRONT:
 				_build_door(lv, root, x, y, true, wall_body)
 			elif t == LevelData.GARAGE_DOOR:
 				_build_garage(lv, root, x, y, wall_body)
+	# коллизия пола: плиты-прямоугольники с вырезами под шахты лестниц
+	_build_floor_slabs(lv, floor_body, floor_y)
+	# перемычки над сквозными проёмами в крайних стенах (проход в пристройку)
+	_build_lintels(lv, root, wall_body)
 	_flush_surfaces(root)
 
+
+# Плинтус: тёмная деревянная полоса вдоль стены на краю плитки пола.
+func _build_skirting(lv: LevelData, x: int, y: int, t: int, floor_y: float) -> void:
+	if t == LevelData.HOLE:
+		return
+	var sk := _st("wood_dark")
+	var h := 0.09
+	var d := 0.035
+	var dirs := [
+		[Vector3(0, 0, -1), Vector3(x, floor_y, y - 0.0 + d * 0.5), Vector3(1, 0, 0)],
+		[Vector3(0, 0, 1), Vector3(x, floor_y, y + 1 - d * 0.5), Vector3(1, 0, 0)],
+		[Vector3(-1, 0, 0), Vector3(x + d * 0.5, floor_y, y), Vector3(0, 0, 1)],
+		[Vector3(1, 0, 0), Vector3(x + 1 - d * 0.5, floor_y, y), Vector3(0, 0, 1)],
+	]
+	for dd in dirs:
+		var n: Vector3 = dd[0]
+		var nx := int(n.x)
+		var ny := int(n.z)
+		var nt := lv.get_tile(x + nx, y + ny)
+		# стена, но не проём (у дверей своя коробка)
+		if LevelData.SOLID[nt] and not _is_opening(nt) and nt != LevelData.WINDOW:
+			_quad(sk, dd[1], dd[2], Vector3(0, h, 0), n)
+
+
+# Рамы, переплёт и подоконник окна (текстура окна остаётся на стене).
+func _build_window_trim(lv: LevelData, x: int, y: int, t: int) -> void:
+	if t != LevelData.WINDOW:
+		return
+	var tr := _st("wood_light")
+	var faces := [
+		[Vector3(0, 0, -1), Vector3(x, 0, y)],
+		[Vector3(0, 0, 1), Vector3(x, 0, y + 1)],
+		[Vector3(-1, 0, 0), Vector3(x, 0, y)],
+		[Vector3(1, 0, 0), Vector3(x + 1, 0, y)],
+	]
+	for f in faces:
+		var n: Vector3 = f[0]
+		var nx := int(n.x)
+		var nz := int(n.z)
+		var nt := lv.get_tile(x + nx, y + nz)
+		if LevelData.SOLID[nt] and not _is_opening(nt):
+			continue
+		# плоскость стены + выступ 0.02 в комнату
+		var p := Vector3(f[1]) + n * 0.02
+		var u := Vector3(1, 0, 0) if absf(n.z) > 0.5 else Vector3(0, 0, 1)
+		# низ (подоконник выступает), верх, боковины, переплёт
+		_quad(tr, p + Vector3(0.04, 0, 0) if absf(n.z) > 0.5 else p + Vector3(0, 0, 0.04), u, Vector3(0, 0.28, 0), n)
+		var sill := p + (Vector3(0, 0.30, 0))
+		var su := u * 0.92
+		var so := n * 0.07  # подоконник выступает В комнату (по нормали)
+		_quad(tr, sill + (Vector3(0.04, 0, 0) if absf(n.z) > 0.5 else Vector3(0, 0, 0.04)) + so, su, Vector3(0, 0.05, 0), n)
+		_quad(tr, p + Vector3(0.04, 2.32, 0) if absf(n.z) > 0.5 else p + Vector3(0, 0, 2.32), u, Vector3(0, 0.28, 0), n)
+		if absf(n.z) > 0.5:
+			_quad(tr, p + Vector3(0.04, 0.28, 0), Vector3(0.06, 0, 0), Vector3(0, 2.04, 0), n)
+			_quad(tr, p + Vector3(0.90, 0.28, 0), Vector3(0.06, 0, 0), Vector3(0, 2.04, 0), n)
+			_quad(tr, p + Vector3(0.47, 0.28, 0), Vector3(0.05, 0, 0), Vector3(0, 2.04, 0), n)
+			_quad(tr, p + Vector3(0.04, 1.26, 0), Vector3(0.92, 0, 0), Vector3(0, 0.05, 0), n)
+		else:
+			_quad(tr, p + Vector3(0, 0.28, 0.04), Vector3(0, 0, 0.06), Vector3(0, 2.04, 0), n)
+			_quad(tr, p + Vector3(0, 0.28, 0.90), Vector3(0, 0, 0.06), Vector3(0, 2.04, 0), n)
+			_quad(tr, p + Vector3(0, 0.28, 0.47), Vector3(0, 0, 0.05), Vector3(0, 2.04, 0), n)
+			_quad(tr, p + Vector3(0, 1.26, 0.04), Vector3(0, 0, 0.92), Vector3(0, 0.05, 0), n)
+
+
+# Коллизия пола: жадное разбиение на прямоугольники с вырезом шахт лестниц.
+func _build_floor_slabs(lv: LevelData, floor_body: StaticBody3D, floor_y: float) -> void:
+	var free_grid := []
+	for y in lv.h:
+		var row := []
+		for x in lv.w:
+			var t := lv.get_tile(x, y)
+			# пол есть под всем, что не стена; дверные проёмы ОБЯЗАТЕЛЬНО
+			# с полом (иначе сквозь порог провал на соседний этаж),
+			# шахты лестниц (HOLE) — открытые
+			row.append((not LevelData.SOLID[t] or _is_opening(t)) and t != LevelData.HOLE)
+		free_grid.append(row)
+	var covered := {}
+	for y in lv.h:
+		var x := 0
+		while x < lv.w:
+			if not free_grid[y][x] or covered.has(Vector2i(x, y)):
+				x += 1
+				continue
+			var x1 := x
+			while x1 + 1 < lv.w and free_grid[y][x1 + 1] and not covered.has(Vector2i(x1 + 1, y)):
+				x1 += 1
+			var y1 := y
+			while y1 + 1 < lv.h:
+				var ok := true
+				for xx in range(x, x1 + 1):
+					if not free_grid[y1 + 1][xx] or covered.has(Vector2i(xx, y1 + 1)):
+						ok = false
+						break
+				if not ok:
+					break
+				y1 += 1
+			for yy in range(y, y1 + 1):
+				for xx in range(x, x1 + 1):
+					covered[Vector2i(xx, yy)] = true
+			var shape := BoxShape3D.new()
+			shape.size = Vector3(float(x1 - x + 1), 0.10, float(y1 - y + 1))
+			var cs := CollisionShape3D.new()
+			cs.shape = shape
+			cs.position = Vector3(float(x + x1 + 1) * 0.5, floor_y - 0.05, float(y + y1 + 1) * 0.5)
+			floor_body.add_child(cs)
+			x = x1 + 1
+
+
+# Перемычка над сквозным проёмом в крайней стене (проход в пристройку).
+func _build_lintels(lv: LevelData, root: Node3D, wall_body: StaticBody3D) -> void:
+	for y in lv.h:
+		for x in lv.w:
+			var t := lv.get_tile(x, y)
+			if LevelData.SOLID[t] or _is_opening(t) or t == LevelData.HOLE:
+				continue
+			# проём только в крайних колоннах/рядах сетки
+			if x != 0 and x != lv.w - 1 and y != 0 and y != lv.h - 1:
+				continue
+			var sn := lv.get_tile(x, y - 1)
+			var ss := lv.get_tile(x, y + 1)
+			if LevelData.SOLID[sn] and LevelData.SOLID[ss]:
+				_add_lintel(root, wall_body, x, y)
+				_box(root, Vector3(1.04, WALL_H - 2.08, 0.30), Vector3(x + 0.5, 2.08 + (WALL_H - 2.08) * 0.5, y + 0.5), "wood_dark")
+			elif LevelData.SOLID[lv.get_tile(x - 1, y)] and LevelData.SOLID[lv.get_tile(x + 1, y)]:
+				_add_lintel(root, wall_body, x, y)
+				_box(root, Vector3(0.30, WALL_H - 2.08, 1.04), Vector3(x + 0.5, 2.08 + (WALL_H - 2.08) * 0.5, y + 0.5), "wood_dark")
+
+func _add_lintel(root: Node3D, wall_body: StaticBody3D, x: int, y: int) -> void:
+	var lintel := StaticBody3D.new()
+	root.add_child(lintel)
+	var lshape := BoxShape3D.new()
+	lshape.size = Vector3(1.0, WALL_H - 2.08, 1.0)
+	var lcs := CollisionShape3D.new()
+	lcs.shape = lshape
+	lcs.position = Vector3(x + 0.5, 2.08 + (WALL_H - 2.08) * 0.5, y + 0.5)
+	lintel.add_child(lcs)
+
+
+# ---------------------------------------------------------------- лестницы
+# Настоящие лестницы: ступени с геометрией, наклонный коллайдер-пандус
+# (плавный подъём без ступенчатых толчков), косоуры и поручни. Игрок и
+# Гренни физически проходят этажи — телепортов нет (game.gd/granny.gd).
+
+func _build_stairs(lv: LevelData, root: Node3D) -> void:
+	for s in HousePlan.PLAN["stairs"]:
+		var from_lv := int(s["from_lv"])
+		var to_lv := int(s["to_lv"])
+		# строим ТОЛЬКО на этаже низа марша: геометрия одна, в мировых
+		# координатах она проходит сквозь оба перекрытия
+		if from_lv != lv.id:
+			continue
+		var hole: Array = s["hole_from"]
+		if hole.is_empty():
+			continue  # дверная связь (пристройка) — проём с дверью и перемычкой
+		var wf: Array = s["w_from"]
+		var wt: Array = s["w_to"]
+		var rise := float(s["rise"])
+		var run := float(s["run"])
+		# ЛОКАЛЬНЫЕ координаты корня уровня: пол текущего этажа = 0,
+		# соседний этаж = +2.6 (чердак) или -2.6 (подвал)
+		var dy := 0.0
+		if to_lv == 1 or from_lv == 1:
+			dy = HousePlan.FLOOR_H
+		elif to_lv == 3 or from_lv == 3:
+			dy = -HousePlan.FLOOR_H
+		var y_bottom := minf(0.0, dy)
+		var y_top := maxf(0.0, dy)
+		var wx0 := float(wf[0])
+		var wz := float(wf[1])
+		var wx1 := float(wt[0])
+		# низ и верх марша по тому, какой этаж ниже
+		var bottom_x := wx0 if dy > 0.0 else wx1
+		var top_x := wx1 if dy > 0.0 else wx0
+		var n := maxi(2, int(ceil(absf(rise) / 0.19)))
+		var tread := run / float(n)
+		var riser := rise / float(n)
+		# ступени: сплошные блоки от базы лестницы + проступь. Визуал опущен
+		# на ~0.12 м ниже плоскости хода: ходьба идёт по невидимому пандусу
+		# (гладко, без упора в вертикальные грани ступеней), а геометрия
+		# ступеней остаётся настоящей и видимой.
+		var vis_drop := 0.15
+		for i in n:
+			var top_y := y_bottom + absf(riser) * float(i + 1)
+			var cx := bottom_x + (top_x - bottom_x) * (float(i) + 0.5) / float(n)
+			var vis_top := top_y - vis_drop
+			_box(root, Vector3(tread + 0.03, absf(vis_top - y_bottom), 0.96), Vector3(cx, (y_bottom + vis_top) * 0.5, wz), "wood_dark")
+		# косоуры (наклонные боковины марша)
+		var flen := sqrt(run * run + rise * rise)
+		var ang := atan2(absf(rise), run)
+		var mid := Vector3((bottom_x + top_x) * 0.5, (y_bottom + y_top) * 0.5, wz)
+		var slope_sign := 1.0 if top_x > bottom_x else -1.0
+		for side in [-0.50, 0.50]:
+			var st2 := _box(root, Vector3(flen + 0.10, 0.34, 0.05), mid + Vector3(0, 0.06, side), "wood_dark")
+			st2.rotation.z = ang * slope_sign
+		# пандус-коллайдер: верхняя грань проходит через кромки ступеней,
+		# концы заподлицо с полом низа (0.0) и полом верха (dy):
+		#   центр по Y = dy/2 - (толщина/2)/cos(ang), длина ровно flen
+		var ramp := StaticBody3D.new()
+		ramp.name = "StairRamp_%s" % str(s["id"])
+		root.add_child(ramp)
+		var rs := BoxShape3D.new()
+		rs.size = Vector3(flen, 0.12, 0.96)
+		var rc := CollisionShape3D.new()
+		rc.shape = rs
+		rc.transform = Transform3D(Basis(Vector3(0, 0, 1), ang * slope_sign),
+			Vector3((bottom_x + top_x) * 0.5, rise * 0.5 - 0.06 / cos(ang), wz))
+		ramp.add_child(rc)
+		# поручень вдоль открытой (южной) стороны марша — у лестниц на
+		# чердак и в подвал (северная сторона — стена)
+		if lv.id == 0:
+			var hr := _box(root, Vector3(flen * 0.94, 0.06, 0.06), mid + Vector3(0, 0.62, 0.44), "wood_light")
+			hr.rotation.z = ang * slope_sign
+			var rb := StaticBody3D.new()
+			root.add_child(rb)
+			var rs2 := BoxShape3D.new()
+			rs2.size = Vector3(flen * 0.94, 0.80, 0.06)
+			var rc2 := CollisionShape3D.new()
+			rc2.shape = rs2
+			rc2.transform = Transform3D(Basis(Vector3(0, 0, 1), ang * slope_sign), mid + Vector3(0, 0.42, 0.44))
+			rb.add_child(rc2)
+
+# Плоские поручни по краям проёмов (из плана: "rails").
+func _build_rails(lv: LevelData, root: Node3D) -> void:
+	var idx := 0
+	for r in HousePlan.PLAN["rails"]:
+		if int(r["lv"]) != lv.id:
+			idx += 1
+			continue
+		var a: Array = r["from"]
+		var b: Array = r["to"]
+		var p0 := Vector3(float(a[0]), 0.0, float(a[1]))
+		var p1 := Vector3(float(b[0]), 0.0, float(b[1]))
+		var seg := p1 - p0
+		var len := seg.length()
+		if len < 0.05:
+			idx += 1
+			continue
+		var mid := (p0 + p1) * 0.5
+		var along := seg.normalized()
+		var body := StaticBody3D.new()
+		body.name = "Rail_%d_%d" % [lv.id, idx]
+		root.add_child(body)
+		var shape := BoxShape3D.new()
+		shape.size = Vector3(len if absf(along.x) > 0.5 else 0.06, 0.90, 0.06 if absf(along.x) > 0.5 else len)
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.position = mid + Vector3(0, 0.45, 0)
+		body.add_child(cs)
+		# поручень и стойки
+		var hb := Vector3(len, 0.055, 0.075) if absf(along.x) > 0.5 else Vector3(0.075, 0.055, len)
+		_box(root, hb, mid + Vector3(0, 0.86, 0), "wood_light")
+		var nposts := maxi(2, int(round(len / 1.1)) + 1)
+		for i in nposts:
+			var t := float(i) / float(nposts - 1)
+			var pp := p0 + seg * t
+			_box(root, Vector3(0.06, 0.86, 0.06), pp + Vector3(0, 0.43, 0), "wood_dark")
+		idx += 1
 
 func _floor_name(t: int, level_id: int) -> String:
 	if t == LevelData.RUG:
@@ -376,23 +634,6 @@ func _build_garage(lv: LevelData, root: Node3D, x: int, y: int, _wall_body: Stat
 	body.add_child(gs)
 
 # Люки и лестницы: деревянная окантовка проёма и ступени, уходящие в темноту.
-
-
-func _build_hatches(lv: LevelData, root: Node3D) -> void:
-	for h in lv.hatches:
-		var hx := float(h["x"])
-		var hy := float(h["y"])
-		var rim := Node3D.new()
-		rim.name = "Hatch_%d_%d" % [int(hx), int(hy)]
-		rim.position = Vector3(hx + 0.5, 0.0, hy + 0.5)
-		root.add_child(rim)
-		var wood := "wood_dark"
-		_box(rim, Vector3(1.04, 0.06, 0.10), Vector3(0, 0.012, -0.47), wood)
-		_box(rim, Vector3(1.04, 0.06, 0.10), Vector3(0, 0.012, 0.47), wood)
-		_box(rim, Vector3(0.10, 0.06, 1.04), Vector3(-0.47, 0.012, 0), wood)
-		_box(rim, Vector3(0.10, 0.06, 1.04), Vector3(0.47, 0.012, 0), wood)
-		for i in 4:
-			_box(rim, Vector3(0.72, 0.05, 0.16), Vector3(0, -0.16 - i * 0.24, -0.28 + i * 0.17), wood)
 
 
 func _front_dir(rot: int) -> Vector3:

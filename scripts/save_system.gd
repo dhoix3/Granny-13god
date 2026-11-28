@@ -245,7 +245,6 @@ static func load_run(game: GrannyGame, slot: String) -> bool:
 	game.toast_t = 0.0
 	game.detect_fx = 0.0
 	game.hit_flash = 0.0
-	game.climb_fx = 0.0
 	game.shake = 0.0
 	game.fade_t = 1.0
 	game.attic_alert_t = 0.0

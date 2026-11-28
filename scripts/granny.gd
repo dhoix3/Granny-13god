@@ -25,12 +25,24 @@ var search_t := 0.0
 var search_snd_t := 0.0
 var stagger_t := 0.0
 var stagger_vis := 0.0
-var climb_t := 0.0
 var target_x := 0.0
 var target_y := 0.0
-var hatch_x := 0.0
-var hatch_y := 0.0
-var attic_wish := 0
+# --- обход лестниц (настоящие, без телепортов) ---
+var stair_wish := -1        # этаж-цель, куда Гренни хочет попасть
+var stair := {}             # выбранный переход из плана
+var stair_rev := false      # идём против направления, записанного в плане
+var stair_stage := 0        # 0 = идём к лестнице, 1 = на лестнице
+var stair_a := Vector2.ZERO # начало марша (мировые координаты XZ)
+var stair_b := Vector2.ZERO # конец марша (мировые координаты XZ)
+var stair_y0 := 0.0         # высота пола в начале марша
+var stair_y1 := 0.0         # высота пола в конце марша
+var stair_fl := 0
+var stair_tl := 0
+var stair_door_a := Vector2i(-1, -1)
+var stair_door_b := Vector2i(-1, -1)
+var stair_world_y := 0.0    # интерполированная высота (для update_transform)
+var stair_snd_t := 0.0
+var stair_switch_mid := false
 var saw_player := false
 var lost_track := false  # была погоня → потом сыграть «потеряла»
 var lost_t := 0.0
@@ -97,7 +109,7 @@ func spawn(plv: LevelData, px: float, py: float, pang: float) -> void:
 	notice = 0.0
 	aggro = false
 	scream_t = 0.0
-	attic_wish = 0
+	stair_wish = -1
 	trap_t = 8.0
 	stagger_t = 0.0
 	stagger_vis = 0.0
@@ -146,7 +158,10 @@ func update_transform() -> void:
 	if game == null:
 		return
 	var l: LevelData = game.world.levels[level]
-	global_position = l.origin + Vector3(x, 0.02, y)
+	var pos := l.origin + Vector3(x, 0.02, y)
+	if state == CLIMB and stair_stage == 1:
+		pos.y = stair_world_y + 0.02  # идём по ступеням — непрерывная высота
+	global_position = pos
 	rotation.y = -angle - PI * 0.5
 	var tint := Color(1, 1, 1)
 	if scream_t > 0.0:
@@ -234,7 +249,8 @@ func update(dt: float, g: Node) -> void:
 			if diff < 1.35 or dist < 2.4:
 				can_see = true
 	saw_player = can_see
-	if can_see:
+	# на марше лестницы погоня не начинается: сначала дойти до этажа
+	if can_see and state != CLIMB:
 		notice = minf(1.0, notice + dt * (2.6 / (1.0 + dist * 0.2)))
 		if notice >= 1.0 and state != CHASE:
 			state = CHASE
@@ -290,7 +306,6 @@ func update(dt: float, g: Node) -> void:
 				if d < 1.2:
 					state = SEARCH
 					search_t = 4.0 + randf() * 3.0
-					choose_hatch()
 					path.clear()
 				else:
 					set_path(g, int(floor(target_x)), int(floor(target_y)))
@@ -352,25 +367,42 @@ func update(dt: float, g: Node) -> void:
 				state = INVESTIGATE
 				target_x = pl.x
 				target_y = pl.y
-				attic_wish = 1 if g.player.level > level else 2
+				stair_wish = clampi(g.player.level, 0, g.world.levels.size() - 1)
 				path.clear()
 		CLIMB:
-			climb_t -= dt
-			if climb_t <= 0.0:
-				var nl := clampi(attic_wish, 0, 1)
-				level = nl
-				if nl == 0:
-					x = 15.5
-					y = 4.2
-				else:
-					x = 5.4
-					y = 19.4
-				path.clear()
+			if stair.is_empty():
 				state = PATROL
 				decision_t = 0.5
-				Audio.play3d("climb", g.world.get_root(nl), Vector3(x, 1.0, y), 0.5, 0.85)
+			elif stair_stage == 0:
+				# фаза 1: путь к нав-тайлу подхода; фаза 2: подход к началу
+				# марша (шаг за шагом, без рывков); двери прохода открываются
+				var nav: Array = stair["nav_to"] if stair_rev else stair["nav_from"]
+				var snx := int(nav[0])
+				var sny := int(nav[1])
+				var d_nav := Vector2(x - (float(snx) + 0.5), y - (float(sny) + 0.5)).length()
+				var d_a := Vector2(x - stair_a.x, y - stair_a.y).length()
+				_try_stair_door(g, stair_door_a, lv if stair_door_a.x >= 0 else null)
+				if d_a < 0.4:
+					stair_stage = 1
+					stair_switch_mid = false
+					path.clear()
+					path_idx = 0
+				elif d_nav > 1.3:
+					if path.is_empty() or path_idx >= path.size():
+						if not set_path(g, snx, sny):
+							stair = {}
+							stair_wish = -1
+							state = PATROL
+							decision_t = 0.6
+					else:
+						follow_path(dt, g, float(g.diff.walk))
+				else:
+					step_towards(g, stair_a.x, stair_a.y, float(g.diff.walk) * dt, true)
+					angle += clampf(angle_diff(atan2(stair_a.y - y, stair_a.x - x), angle), -3.4 * dt, 3.4 * dt)
+			else:
+				_stage_stairs(dt, g)
 
-	update_attic_wish(dt, g)
+	update_stair_wish(dt, g)
 
 	var moved := Vector2(x - prev_x, y - prev_y).length()
 	if moved < 0.5:
@@ -426,47 +458,160 @@ func set_path(g: Node, tx: int, ty: int) -> bool:
 	path_idx = 0
 	return not path.is_empty()
 
-func choose_hatch() -> void:
-	if level == 0:
-		hatch_x = 15.5
-		hatch_y = 3.5
-	else:
-		hatch_x = 4.5
-		hatch_y = 20.5
+# Выбор перехода из плана: настоящий подъём/спуск по лестнице или проход
+# через дверь пристройки. Все переходы физические — телепортов нет.
+func choose_stairs(g: Node) -> bool:
+	var wish := stair_wish
+	if wish < 0 or wish == level or wish >= g.world.levels.size():
+		stair_wish = -1
+		return false
+	for s in HousePlan.PLAN["stairs"]:
+		var fl := int(s["from_lv"])
+		var tl := int(s["to_lv"])
+		if not ((fl == level and tl == wish) or (tl == level and fl == wish)):
+			continue
+		stair = s
+		stair_rev = tl == level
+		stair_fl = fl
+		stair_tl = tl
+		stair_stage = 0
+		stair_switch_mid = false
+		var of: Vector3 = g.world.levels[fl].origin
+		var ot: Vector3 = g.world.levels[tl].origin
+		var wf: Array = s["w_from"]
+		var wt: Array = s["w_to"]
+		var pa := Vector2(float(wf[0]) + of.x, float(wf[1]) + of.z)
+		var pb := Vector2(float(wt[0]) + ot.x, float(wt[1]) + ot.z)
+		if stair_rev:
+			stair_a = pb
+			stair_b = pa
+			stair_y0 = ot.y
+			stair_y1 = of.y
+		else:
+			stair_a = pa
+			stair_b = pb
+			stair_y0 = of.y
+			stair_y1 = ot.y
+		stair_world_y = stair_y0
+		if bool(s.get("door", false)):
+			# двери по обе стороны прохода (в локальных тайлах этажей)
+			stair_door_a = Vector2i(int(floor(stair_a.x - of.x)), int(floor(stair_a.y - of.z)))
+			stair_door_b = Vector2i(int(floor(stair_b.x - ot.x)), int(floor(stair_b.y - ot.z)))
+		else:
+			stair_door_a = Vector2i(-1, -1)
+			stair_door_b = Vector2i(-1, -1)
+		var nav: Array = s["nav_to"] if stair_rev else s["nav_from"]
+		path = lv.find_path(int(floor(x)), int(floor(y)), int(nav[0]), int(nav[1]), true)
+		path_idx = 0
+		if path.is_empty():
+			stair = {}
+			stair_wish = -1
+			return false
+		state = CLIMB
+		Audio.play3d("climb", g.world.get_root(level), Vector3(x, 1.0, y), 0.5, 0.9)
+		return true
+	stair_wish = -1
+	return false
 
-func update_attic_wish(dt: float, g: Node) -> void:
-	if state == CLIMB:
+# Движение по выбранному маршу: параметрическое продвижение от stair_a к
+# stair_b с непрерывной высотой (подъём/спуск), переход логического этажа
+# в середине марша, звук шагов по ступеням.
+func _stage_stairs(dt: float, g: Node) -> void:
+	var l: LevelData = g.world.levels[level]
+	var dx := stair_b.x - stair_a.x
+	var dz := stair_b.y - stair_a.y
+	var L := Vector2(dx, dz).length()
+	if L < 0.05:
+		stair = {}
+		stair_stage = 0
+		state = PATROL
+		decision_t = 0.4
 		return
-	if g.player.level >= 2:
-		level_switch_t = 4.0
-		attic_wish = 0
+	var cxw := x + l.origin.x
+	var czw := y + l.origin.z
+	var t := clampf(((cxw - stair_a.x) * dx + (czw - stair_a.y) * dz) / (L * L), 0.0, 1.0)
+	var spd := float(g.diff.walk) * 0.85
+	var nt := clampf(t + spd * dt / L, 0.0, 1.0)
+	# логический этаж: до середины марша — текущая сторона, после — целевая
+	# (при реверсе stair_a — сторона to_lv, поэтому отображение инвертировано)
+	var nl: int
+	if stair_rev:
+		nl = stair_tl if nt < 0.5 else stair_fl
+	else:
+		nl = stair_fl if nt < 0.5 else stair_tl
+	if nl != level:
+		level = nl
+	var l2: LevelData = g.world.levels[level]
+	var wp := stair_a.lerp(stair_b, nt)
+	x = wp.x - l2.origin.x
+	y = wp.y - l2.origin.z
+	stair_world_y = lerpf(stair_y0, stair_y1, nt)
+	angle = atan2(stair_b.y - stair_a.y, stair_b.x - stair_a.x)
+	# открыть двери прохода при подходе
+	_try_stair_door(g, stair_door_a, l2 if stair_door_a.x >= 0 else null)
+	_try_stair_door(g, stair_door_b, l2 if stair_door_b.x >= 0 else null)
+	# звук шагов по лестнице
+	stair_snd_t -= dt
+	if stair_snd_t <= 0.0:
+		stair_snd_t = 0.42
+		Audio.play3d("stairs", g.world.get_root(level), Vector3(wp.x, stair_world_y + 0.35, wp.y), 0.45, 0.9 + randf() * 0.2, 6.0)
+	if nt >= 0.999:
+		stair = {}
+		stair_stage = 0
+		stair_wish = -1
+		state = PATROL
+		path.clear()
+		path_idx = 0
+		decision_t = 0.5
+
+func _try_stair_door(g: Node, tile: Vector2i, l: LevelData) -> void:
+	if tile.x < 0 or l == null:
+		return
+	var d: LevelData.Door = l.door_at(tile.x, tile.y)
+	if d != null and not d.open:
+		if Vector2(x - (float(tile.x) + 0.5), y - (float(tile.y) + 0.5)).length() < 1.6:
+			open_door(g, d, float(tile.x) + 0.5, float(tile.y) + 0.5)
+
+func update_stair_wish(dt: float, g: Node) -> void:
+	if state == CLIMB:
 		return
 	if g.player.level != level:
 		level_switch_t -= dt * (2.2 if g.attic_alert_t > 0.0 else 1.0)
-		attic_wish = g.player.level
+		stair_wish = clampi(g.player.level, 0, g.world.levels.size() - 1)
 		if level_switch_t <= 0.0:
-			state = CLIMB
-			climb_t = 1.4
-			path.clear()
-			hatch_x = 15.5 if level == 0 else 4.5
-			hatch_y = 3.5 if level == 0 else 20.5
-			Audio.play3d("climb", g.world.get_root(level), Vector3(hatch_x, 1.0, hatch_y), 0.55, 0.9)
+			level_switch_t = 4.0
+			choose_stairs(g)
 	else:
 		level_switch_t = 4.0
-		attic_wish = 0
+		stair_wish = -1
 
 func pick_patrol_target(g: Node) -> bool:
+	# Фиксированные точки патруля по комнатам каждого этажа (план постоянный).
 	var pts_house := [
-		Vector2(7.5, 7.5), Vector2(8.5, 11.5), Vector2(24.5, 7.5), Vector2(28.5, 11.5),
-		Vector2(7.5, 15.5), Vector2(22.5, 15.5), Vector2(6.5, 21.5), Vector2(25.5, 21.5),
-		Vector2(6.5, 27.5), Vector2(24.5, 27.5), Vector2(15.5, 20.5), Vector2(15.5, 27.0),
-		Vector2(15.5, 8.0), Vector2(3.5, 15.5), Vector2(28.5, 15.5)
+		Vector2(7.5, 4.5), Vector2(13.5, 6.5), Vector2(20.5, 4.5), Vector2(27.5, 3.5),
+		Vector2(4.5, 13.5), Vector2(13.5, 13.5), Vector2(20.5, 13.5), Vector2(27.5, 12.5),
+		Vector2(5.5, 20.5), Vector2(14.5, 22.5), Vector2(25.5, 22.5), Vector2(8.5, 28.5),
+		Vector2(20.5, 28.5), Vector2(15.5, 29.0), Vector2(12.5, 15.5),
 	]
-	var pts_other := [
-		Vector2(6.5, 6.5), Vector2(16.5, 6.5), Vector2(6.5, 16.5), Vector2(16.5, 16.5),
-		Vector2(11.5, 11.5), Vector2(19.5, 19.5), Vector2(8.5, 19.5), Vector2(18.5, 11.5)
+	var pts_attic := [
+		Vector2(5.5, 6.5), Vector2(19.5, 6.5), Vector2(5.5, 18.5), Vector2(18.5, 18.5),
+		Vector2(12.5, 13.5), Vector2(12.5, 3.5),
 	]
-	var pts: Array = pts_house if level == 0 else pts_other
+	var pts_cellar := [
+		Vector2(4.5, 4.5), Vector2(15.5, 4.5), Vector2(4.5, 15.5), Vector2(15.5, 15.5),
+		Vector2(9.5, 9.5), Vector2(9.5, 16.5),
+	]
+	var pts_garage := [
+		Vector2(4.5, 4.5), Vector2(11.5, 4.5), Vector2(4.5, 11.5), Vector2(11.5, 11.5),
+		Vector2(8.5, 8.5), Vector2(3.5, 8.5),
+	]
+	var pts: Array = pts_house
+	if level == 1:
+		pts = pts_attic
+	elif level == 2:
+		pts = pts_garage
+	elif level == 3:
+		pts = pts_cellar
 	for attempt in 8:
 		var p: Vector2 = pts[randi() % pts.size()]
 		if not lv.ai_walkable(int(p.x), int(p.y)):

@@ -28,14 +28,14 @@ func run(pgame: GrannyGame) -> void:
 	_check(lv0.doors.size() >= 10, "house has doors (%d)" % lv0.doors.size())
 	_check(lv0.decos.size() >= 45, "house has furniture (%d)" % lv0.decos.size())
 	_check(lv0.lamps.size() >= 10, "house has lamps (%d)" % lv0.lamps.size())
-	_check(lv0.hatches.size() == 3, "house has 3 hatches")
+	_check(HousePlan.PLAN["stairs"].size() == 3, "plan has 3 floor links (attic/cellar/garage)")
+	_check(lv0.stair_tiles.size() == 13, "house stair shaft tiles (%d)" % lv0.stair_tiles.size())
 	_check(lv0.room_names.size() >= 10, "house rooms named (%d)" % lv0.room_names.size())
-	_check(g.world.levels[1].hatches.size() == 1, "attic hatch down")
-	_check(g.world.levels[2].hatches.size() == 1, "garage hatch back")
-	_check(g.world.levels[3].hatches.size() == 1, "cellar hatch back")
-	_check(g.world.levels[3].spiders.size() >= 3, "cellar spiders from json")
-	_check(g.world.levels[1].get_tile(12, 3) == LevelData.ATTICWOOD, "attic beams built")
-	_check(lv0.get_tile(19, 3) == LevelData.CAGE or g.world.levels[1].get_tile(19, 2) == LevelData.CAGE, "marusya cage built")
+	_check(g.world.levels[1].stair_tiles.size() == 7, "attic stair shaft tiles")
+	_check(g.world.levels[3].stair_tiles.size() == 6, "cellar stair shaft tiles")
+	_check(g.world.levels[3].spiders.size() >= 3, "cellar spiders from plan")
+	_check(g.world.levels[1].get_tile(16, 5) == LevelData.ATTICWOOD, "attic beams built")
+	_check(g.world.levels[1].get_tile(3, 3) == LevelData.CAGE, "marusya cage built")
 	var has_fireplace := false
 	var has_bathtub := false
 	var has_car := false
@@ -111,7 +111,14 @@ func run(pgame: GrannyGame) -> void:
 
 	# --- закрытая дверь физически не пускает (проход восток-запад) ---
 	# 150 кадров, а не 55: в headless process-кадры идут быстрее physics-тиков.
-	var door0 = lv0.doors[0]
+	# Дверь (9,4) кухня↔холл: у неё чистые подходы (мебель не загораживает).
+	var door0 = null
+	for d0 in lv0.doors:
+		if d0.x == 9 and d0.y == 4:
+			door0 = d0
+			break
+	if door0 == null:
+		door0 = lv0.doors[0]
 	door0.open = false
 	g.world.update_doors(1.0)
 	g.player.place_at(0, door0.x - 1.6, door0.y + 0.5, 0.0)
@@ -252,27 +259,43 @@ func run(pgame: GrannyGame) -> void:
 	g.clear_ground_items()
 	g.drop_held(true)
 
-	# --- люки: переходы по фиксированному плану ---
-	g.player.place_at(0, 11.5, 2.5, 0.0)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 1, "hatch to attic")
-	_check(absf(g.player_local().x - 4.5) < 0.3 and absf(g.player_local().y - 19.5) < 0.3, "attic arrival point from json")
+	# --- НАСТОЯЩИЕ ЛЕСТНИЦЫ: физический подъём на чердак (без телепортов) ---
+	g.clear_ground_items()
+	g.player.place_at(0, 10.5, 2.75, 0.0)  # низ марша (шахта x10..16, марш x10→17)
+	await _frames(6)
+	for i in 12:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 1:
+			break
+	_check(g.player.level == 1, "physical stairs to attic (level derived from world Y)")
+	var py := g.player.global_position.y
+	_check(py > 1.3 and py < 3.1, "player mid-stair/attic height y=%.2f" % py)
+	# спуск: с верхней площадки марша на запад, до пола дома
+	g.player.place_at(1, 17.5, 2.5, PI)
+	await _frames(6)
+	var descended := false
+	for i in 12:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 0 and g.player.global_position.y < 0.35:
+			descended = true
+			break
+	_check(descended, "physical stairs down from attic and back on house floor (y=%.2f)" % g.player.global_position.y)
+	g.player.place_at(1, 12.5, 4.5, PI * 0.5)
+	await _frames(4)
 	await _shot("05_attic")
-	g.player.place_at(1, 4.5, 20.5, 0.0)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 0, "hatch back to house")
 
 	# --- кошка: злость на свет, молоко из рук ---
 	g.cat.fed = false
 	g.cat.angry = false
 	g.cat.angry_t = 0.0
 	g.attic_alert_t = 0.0
-	g.player.place_at(0, 11.5, 2.5, 0.0)
-	g.switch_level()
+	g.player.place_at(1, g.cat.x, g.cat.y + 1.7, -PI * 0.5)
 	await _frames(3)
-	_check(g.player.level == 1, "hatch to attic again")
+	_check(g.player.level == 1, "player on attic with the cat")
 	g.player.place_at(1, g.cat.x, g.cat.y + 1.7, -PI * 0.5)
 	g.player.flashlight_on = true
 	g.player.crouch = false
@@ -292,26 +315,57 @@ func run(pgame: GrannyGame) -> void:
 	await _frames(2)
 	await _shot("06_cat")
 
-	# --- подвал и пауки ---
-	g.player.place_at(1, 4.5, 20.5, 0.0)
-	g.switch_level()
-	await _frames(3)
-	g.player.place_at(0, 26.5, 2.5, 0.0)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 3, "hatch to cellar")
+	# --- подвал: физический спуск по лестнице (шахта x3..8, вход с запада) ---
+	g.player.place_at(0, 2.5, 2.5, 0.0)
+	await _frames(6)
+	for i in 12:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 3:
+			break
+	_check(g.player.level == 3, "physical stairs to cellar (level derived from world Y)")
+	# пауки: безопасный тайл и паутина
+	g.player.place_at(3, 16.5, 9.5, 0.0)
 	_check(g.in_spider_web() == false, "web check safe")
+	g.player.place_at(3, 5.5, 5.5, 0.0)
+	_check(g.in_spider_web(), "player inside the cellar web")
+	g.player.place_at(3, 16.5, 9.5, PI * 0.5)
+	await _frames(4)
 	await _shot("07_cellar")
 
-	# --- пристройка (гараж): люк подвала ведёт в дом, из дома — в пристройку ---
-	g.player.place_at(3, 4.5, 17.5, 0.0)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 0, "cellar hatch returns to house")
-	g.player.place_at(0, 19.5, 29.5, -PI * 0.5)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 2, "hatch to garage")
+	# --- пристройка (гараж): физический проход через дверь в заднем коридоре ---
+	var garage_door = null
+	for d in lv0.doors:
+		if d.x == 31 and d.y == 28:
+			garage_door = d
+			break
+	_check(garage_door != null, "garage link door exists in the house plan")
+	garage_door.open = true
+	g.world.update_doors(1.0)
+	g.player.place_at(0, 30.2, 28.5, 0.0)
+	await _frames(6)
+	for i in 8:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 2:
+			break
+	_check(g.player.level == 2, "physical walk through garage door (level from world X)")
+	# и обратно в дом: разворачиваемся на западе пристройки и идём на запад
+	g.player.place_at(2, 4.5, 12.5, PI)
+	await _frames(6)
+	for i in 8:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 0:
+			break
+	_check(g.player.level == 0, "physical walk back from garage")
+	garage_door.open = false
+	g.world.update_doors(1.0)
+	g.player.place_at(2, 7.5, 9.5, PI * 0.5)
+	await _frames(4)
 	await _shot("08_garage")
 
 	# --- машина: ключ, аккумулятор и побег ---
@@ -342,7 +396,6 @@ func run(pgame: GrannyGame) -> void:
 
 	# --- возвращаемся в дом, открываем замки (предметы уходят в замки) ---
 	g.player.place_at(0, 19.5, 28.5, -PI * 0.5)
-	g.switch_level()
 	await _frames(2)
 	var front = null
 	for d in lv0.doors:
@@ -381,6 +434,36 @@ func run(pgame: GrannyGame) -> void:
 	await _frames(2)
 	await _shot("10_journal")
 	g.journal = false
+
+	# --- Гренни поднимается по ТЕМ ЖЕ лестницам (без телепортов) ---
+	g.player.place_at(1, 18.5, 6.5, 0.0)  # игрок на чердаке — Гренни идёт следом
+	g.granny.spawn(g.world.levels[0], 10.5, 3.5, PI)
+	g.granny.state = GrannyAI.PATROL
+	g.granny.stair_wish = 1
+	g.granny.level_switch_t = 0.0
+	g.granny.path.clear()
+	g.granny.path_idx = 0
+	var gclimbed := false
+	for i in 130:
+		g.granny.update(0.12, g)
+		if g.granny.level == 1 and g.granny.stair.is_empty() and g.granny.state != GrannyAI.CLIMB:
+			gclimbed = true
+			break
+	_check(gclimbed, "granny climbs the real stairs to attic")
+	var gy := g.granny.global_position.y
+	_check(gy > 2.35 and gy < 2.85, "granny stands on attic floor (y=%.2f)" % gy)
+	# и спускается обратно за игроком
+	g.player.place_at(0, 15.5, 20.0, -PI * 0.5)
+	g.granny.stair_wish = 0
+	g.granny.level_switch_t = 0.0
+	var gdesc := false
+	for i in 130:
+		g.granny.update(0.12, g)
+		if g.granny.level == 0 and g.granny.stair.is_empty() and g.granny.state != GrannyAI.CLIMB:
+			gdesc = true
+			break
+	_check(gdesc, "granny descends the real stairs")
+	_check(g.granny.global_position.y < 0.35, "granny back on house floor")
 
 	# --- поимка: предмет падает там, где поймали ---
 	g.diff.god_mode = false
@@ -644,14 +727,15 @@ func run(pgame: GrannyGame) -> void:
 	_check(root0.get_child_count() == ch + 1, "play3d spawns positional node")
 	# амбиентные петли по этажам
 	_check(Audio.streams.has("wind_loop") and Audio.streams.has("attic_loop") and Audio.streams.has("cellar_loop"), "ambient loops generated")
-	g.player.level = 1
+	# этаж игрока ВЫВОДИТСЯ из мировой позиции — меняем его place_at
+	g.player.place_at(1, 12.5, 4.5, PI * 0.5)
 	await _frames(2)
 	g._update_atmosphere(0.1)
 	_check(Audio._amb_target == "attic_loop", "attic ambient layer selected")
-	g.player.level = 3
+	g.player.place_at(3, 16.5, 9.5, 0.0)
 	g._update_atmosphere(0.1)
 	_check(Audio._amb_target == "cellar_loop", "cellar ambient layer selected")
-	g.player.level = 0
+	g.player.place_at(0, 15.5, 15.5, 0.0)
 	g._update_atmosphere(0.1)
 	_check(Audio._amb_target == "wind_loop", "house ambient layer selected")
 	# окклюзия: стена глушит звук

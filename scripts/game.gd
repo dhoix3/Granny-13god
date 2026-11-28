@@ -110,7 +110,6 @@ var heart_t := 0.0
 var ambient_t := 0.0
 var shake := 0.0
 var hit_flash := 0.0
-var climb_fx := 0.0
 var pickup_item := 0
 var pickup_t := 0.0
 var detect_fx := 0.0
@@ -781,7 +780,6 @@ func start_game() -> void:
 	toast = ""
 	toast_t = 0.0
 	detect_fx = 0.0
-	climb_fx = 0.0
 	hit_flash = 0.0
 	photo_taken = false
 	lightning_t = time + 45.0 + rng.randf() * 15.0
@@ -879,8 +877,6 @@ func _update_play(dt: float) -> void:
 		player.velocity = Vector3.ZERO
 		return
 	play_time += dt
-	if climb_fx > 0.0:
-		climb_fx = maxf(0.0, climb_fx - dt * 1.7)
 	if pickup_t > 0.0:
 		pickup_t = maxf(0.0, pickup_t - dt)
 	hit_flash = maxf(0.0, hit_flash - dt * 4.0)
@@ -900,6 +896,7 @@ func _update_play(dt: float) -> void:
 		_update_detect(dt)
 		return
 
+	_derive_player_floor()
 	update_target_scan()
 	update_interaction(dt)
 	if state != STATE_PLAY:
@@ -1304,14 +1301,6 @@ func update_target_scan() -> void:
 			target_obj = lv.door_at(ix, iy)
 			prompt = "Входная дверь  (" + str(count_locks()) + "/3 замка)"
 			return
-		if t == LevelData.HOLE:
-			target_kind = 4
-			var h = hatch_at(lv, ix, iy)
-			if h != null:
-				prompt = str(h["verb"])
-			else:
-				prompt = "Лестница"
-			return
 		if LevelData.SOLID[t]:
 			break
 		dstep += 0.1
@@ -1446,15 +1435,6 @@ func update_interaction(dt: float) -> void:
 			var h = target_obj
 			if e_hit:
 				enter_hide(h)
-		4:
-			if e_down:
-				interact_prog += dt / 0.7
-				interact_label = "Лезу по лестнице..."
-				if interact_prog >= 1.0:
-					interact_prog = 0.0
-					switch_level()
-			else:
-				interact_prog = maxf(0.0, interact_prog - dt * 1.6)
 		5:
 			if diff.god_mode and e_hit:
 				win_game(WIN_DOOR)
@@ -1593,41 +1573,28 @@ func exit_hide() -> void:
 	var pl := player_local()
 	emit_noise(pl.x, pl.y, 2.4, "шкаф")
 
-# Люк (лестница) на тайле: данные фиксированного плана.
-func hatch_at(lv: LevelData, x: int, y: int) -> Dictionary:
-	for h in lv.hatches:
-		if int(h["x"]) == x and int(h["y"]) == y:
-			return h
-	return {}
-
-func switch_level() -> void:
-	var lv: LevelData = world.levels[player.level]
-	var pl := player_local()
-	var h := hatch_at(lv, int(floor(pl.x)), int(floor(pl.y)))
-	if h.is_empty():
-		# страховка: ищем ближайший люк в радиусе 1 плитки
-		for dy in range(-1, 2):
-			for dx in range(-1, 2):
-				if h.is_empty():
-					h = hatch_at(lv, int(floor(pl.x)) + dx, int(floor(pl.y)) + dy)
-	if h.is_empty():
+# Этаж игрока выводится из МИРОВОЙ позиции: поднимаясь по настоящей
+# лестнице, игрок непрерывно переходит между этажами — телепортов нет.
+func _derive_player_floor() -> void:
+	if state != STATE_PLAY or player.dead:
 		return
-	var to := int(h["to"])
-	player.place_at(to, float(h["tx"]), float(h["ty"]), float(h["ta"]))
-	Audio.play("stairs", 0.6, 0.9 + rng.randf() * 0.15)
-	emit_noise(float(h["x"]) + 0.5, float(h["y"]) + 0.5, 6.0, str(h["noise"]))
-	if h.has("subtitle") and str(h["subtitle"]) != "":
-		push_subtitle(str(h["subtitle"]), 3.2, false)
-	if to == 1 and not cat.fed and not cat.angry:
-		cat.alert(self, "мяу")
-	if to == 3:
-		Audio.play("spider_hiss", 0.45, 0.85)
-	player.pitch = 0.0
-	interact_prog = 0.0
-	shake = 0.15
-	climb_fx = 1.0
-	player.act_push = 0.6
-	player.apply_camera()
+	var nl := HousePlan.floor_from_world(player.global_position)
+	if nl == player.level:
+		return
+	player.level = nl
+	_on_floor_changed(nl)
+
+func _on_floor_changed(nl: int) -> void:
+	var pl := player_local()
+	emit_noise(pl.x, pl.y, 5.0, "лестница")
+	Audio.play("stairs", 0.55, 0.9 + rng.randf() * 0.2)
+	if nl == 1:
+		push_subtitle("Скрип ступеней. Чердак.", 2.4, false)
+		if not cat.fed and not cat.angry:
+			cat.alert(self, "мяу")
+	elif nl == 3:
+		push_subtitle("Подвал. Холодно и сыро. Что-то шуршит.", 2.6, false)
+		Audio.play("spider_hiss", 0.4, 0.85)
 
 func update_traps(dt: float) -> void:
 	if player.trap_stuck > 0.0:

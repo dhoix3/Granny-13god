@@ -98,10 +98,12 @@ var hides: Array[HideSpot] = []
 var decos: Array[Deco] = []
 var traps: Array[Trap] = []
 var webs: Array[Rect2] = []
+# Тайлы шахт лестниц: проёмы в полу/потолке; для AI-навигации считаются блоком
+# (Гренни ходит по лестницам через нав-порталы из плана, см. granny.gd).
+var stair_tiles: Array[Vector2i] = []
 var lamps: Array[Vector3] = []
 var lamp_rooms: Array[int] = []
 var room_names: Array[String] = []
-var hatches: Array[Dictionary] = []
 var spiders: Array[Vector2] = []
 var spawn_x := 1.5
 var spawn_y := 1.5
@@ -201,6 +203,9 @@ func line_of_sight(x0: float, y0: float, x1: float, y1: float) -> bool:
 func rebuild_ai_blocked() -> void:
 	ai_blocked.resize(w * h)
 	ai_blocked.fill(0)
+	for st in stair_tiles:
+		if st.x >= 0 and st.y >= 0 and st.x < w and st.y < h:
+			ai_blocked[st.y * w + st.x] = 1
 	for d in decos:
 		if not d.solid:
 			continue

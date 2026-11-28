@@ -78,11 +78,32 @@ def level_image(lv, plan):
         if "hide" in d:
             dr.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], outline=(70, 130, 200), width=2)
 
-    # люки
-    for hh in lv.hatches:
-        px, py = hh["x"] * S, hh["y"] * S
-        dr.rectangle([px + 2, py + 2, px + S - 3, py + S - 3], outline=(64, 200, 210), width=3)
-        dr.line([px + 6, py + S // 2, px + S - 6, py + S // 2], fill=(64, 200, 210), width=2)
+    # шахты лестниц (из плана) + направление марша
+    for s in plan["stairs"]:
+        for key, slv in (("hole_from", s["from_lv"]), ("hole_to", s["to_lv"])):
+            if int(slv) != lv.id or not s[key]:
+                continue
+            x0, y0, x1, y1 = s[key]
+            dr.rectangle([x0 * S + 2, y0 * S + 2, (x1 + 1) * S - 3, (y1 + 1) * S - 3],
+                         outline=(64, 200, 210), width=3)
+            for xx in range(x0, x1 + 1):
+                px = xx * S + S // 2
+                dr.line([px, y0 * S + 6, px, (y1 + 1) * S - 6], fill=(64, 200, 210), width=1)
+            # стрелка направления марша (w_from -> w_to)
+            ax, ay = float(s["w_from"][0]) * S, float(s["w_from"][1]) * S
+            bx, by = float(s["w_to"][0]) * S, float(s["w_to"][1]) * S
+            dr.line([ax, ay, bx, by], fill=(64, 220, 240), width=2)
+            dr.polygon([(bx, by), (bx - (bx - ax) * 0.06 + (by - ay) * 0.03,
+                        by - (by - ay) * 0.06 - (bx - ax) * 0.03),
+                        (bx - (bx - ax) * 0.06 - (by - ay) * 0.03,
+                        by - (by - ay) * 0.06 + (bx - ax) * 0.03)], fill=(64, 220, 240))
+    # ворота гаража (тайл 27)
+    for y in range(lv.h):
+        for x in range(lv.w):
+            if lv.tile(x, y) == 27:
+                px, py = x * S, y * S
+                dr.rectangle([px + 2, py + S // 2 - 2, px + S - 3, py + S // 2 + 2],
+                             fill=(230, 180, 60))
 
     # предметы: буква в контейнере
     for iname, target in plan["items"].items():
@@ -122,7 +143,7 @@ def level_image(lv, plan):
     lx = lv.w * S + 12
     legend = [
         ("стена/окно", (86, 82, 88)), ("дверь", (150, 104, 60)), ("входная", (212, 168, 64)),
-        ("люк/лестница", (64, 200, 210)), ("предмет", (190, 150, 30)), ("капкан", (220, 60, 50)),
+        ("шахта лестницы", (64, 200, 210)), ("предмет", (190, 150, 30)), ("капкан", (220, 60, 50)),
         ("спавн игрока", (60, 200, 90)), ("старт Гренни", (200, 60, 160)),
     ]
     dr.text((lx, 16), lv.name, fill=(240, 230, 210), font=font)

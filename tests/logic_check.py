@@ -6,10 +6,11 @@
 спроектированная фиксированная планировка; её же читает рантайм и
 tools/bake_house.gd). Формат блока — JSON между маркерами PLAN_PY.
 
-Проверяются: проходимость всех этажей, связность люков, доступность
-контейнеров/укрытий, размещение мебели, ФИКСИРОВАННОЕ размещение
-предметов и капканов (никакой случайной раздачи), достижимость всего
-для AI-поиска пути.
+Проверяются: проходимость всех этажей, связность НАСТОЯЩИХ ЛЕСТНИЦ
+(шахты, навигационные точки, геометрия марша, поручни), дверной проход
+в пристройку, доступность контейнеров/укрытий, размещение мебели,
+ФИКСИРОВАННОЕ размещение предметов и капканов (никакой случайной
+раздачи), достижимость всего для AI-поиска пути.
 """
 import ast
 import json
@@ -109,8 +110,19 @@ class Level:
                                    "enter": (int(dec["hide"]["enter"][0]), int(dec["hide"]["enter"][1])),
                                    "bed": bool(dec["hide"].get("bed", 0))})
         self.spawn = d["spawn"]
-        self.hatches = d["hatches"]
         self.rooms = d.get("room_rects", [])
+        # тайлы шахт лестниц этого этажа (из плана) — для AI считаются блоком
+        self.stair_holes = []
+        for s in plan["stairs"]:
+            for key in ("hole_from", "hole_to"):
+                if not s[key]:
+                    continue
+                x0, y0, x1, y1 = s[key]
+                src_lv = int(s["from_lv"]) if key == "hole_from" else int(s["to_lv"])
+                if src_lv == self.id:
+                    for yy in range(y0, y1 + 1):
+                        for xx in range(x0, x1 + 1):
+                            self.stair_holes.append((xx, yy))
 
     def tile(self, x, y):
         if x < 0 or y < 0 or x >= self.w or y >= self.h:
@@ -125,6 +137,9 @@ class Level:
 
     def ai_blocked(self):
         blk = [[0] * self.w for _ in range(self.h)]
+        for (hx, hy) in self.stair_holes:
+            if 0 <= hx < self.w and 0 <= hy < self.h:
+                blk[hy][hx] = 1
         for d in self.dec:
             if not d.get("solid", True):
                 continue
@@ -218,31 +233,101 @@ def main():
         check(len([p for p in reach if lv.tile(p[0], p[1]) in (FLOOR, RUG, HOLE)]) == total,
               f"[{lv.name}] все {total} плит пола достижимы (достижимо {len(reach)})")
 
-    # --- люки: пары дом↔этаж, обе стороны проходимы и связаны ---
-    for d in plan["levels"]:
-        for h in d["hatches"]:
-            hx, hy = int(h["x"]), int(h["y"])
-            lv_from = levels[d["id"]]
-            check(lv_from.tile(hx, hy) == HOLE, f"люк ({hx},{hy}) на '{lv_from.name}' — тайл HOLE")
-            check((hx, hy) in bfs(lv_from, *spawns[d["id"]]), f"люк ({hx},{hy}) достижим от спавна")
-            lv_to = levels[h["to"]]
-            tx, ty = int(h["tx"] // 1), int(h["ty"] // 1)
-            check(lv_to.walkable(tx, ty), f"приход люка '{lv_from.name}'→{lv_to.name} проходим ({tx},{ty})")
-            check((tx, ty) in bfs(lv_to, *spawns[h["to"]]), f"точка прихода связана со спавном {lv_to.name}")
-            check("ta" in h and "verb" in h and "noise" in h, f"люк {d['id']}→{h['to']}: ta/verb/noise заданы")
+    # --- НАСТОЯЩИЕ ЛЕСТНИЦЫ: шахты, навигация, геометрия марша, поручни ---
+    stairs = plan["stairs"]
+    check(len(stairs) == 3, "три перехода: на чердак, в подвал, в пристройку")
+    pairs = set()
+    for s in stairs:
+        sid = s["id"]
+        fl, tl = int(s["from_lv"]), int(s["to_lv"])
+        pairs.add((fl, tl))
+        pairs.add((tl, fl))
+        rise, run = float(s["rise"]), float(s["run"])
+        nav_f, nav_t = s["nav_from"], s["nav_to"]
+        wf, wt = s["w_from"], s["w_to"]
+        check(abs(rise) > 0.0 or s.get("door", False), f"[{sid}] подъём задан (или дверная связь)")
+        hole_f, hole_t = s["hole_from"], s["hole_to"]
+        if s.get("door", False):
+            # дверная связь: обе стороны — проходимые тайлы, навигация рядом
+            check(not hole_f and not hole_t, f"[{sid}] у дверной связи нет шахты")
+            lv_f, lv_t = levels[fl], levels[tl]
+            tx0, ty0 = int(wf[0] // 1), int(wf[1] // 1)
+            tx1, ty1 = int(wt[0] // 1), int(wt[1] // 1)
+            check(lv_f.walkable(tx0, ty0), f"[{sid}] дом: точка прохода проходима ({tx0},{ty0})")
+            check(lv_t.walkable(tx1, ty1), f"[{sid}] пристройка: точка прохода проходима ({tx1},{ty1})")
+            check(lv_f.tile(tx0, ty0) in (DOOR, FRONT) or any(lv_f.tile(tx0 + dx, ty0 + dy) == DOOR
+                  for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))),
+                  f"[{sid}] дом: дверь пристройки рядом с ({tx0},{ty0})")
+        else:
+            # лестница: шахта на обоих этажах — тайлы HOLE, геометрия совпадает
+            for key, hl, slv in (("hole_from", hole_f, fl), ("hole_to", hole_t, tl)):
+                lv_h = levels[slv]
+                x0, y0, x1, y1 = hl
+                cnt = sum(1 for yy in range(y0, y1 + 1) for xx in range(x0, x1 + 1)
+                          if lv_h.tile(xx, yy) == HOLE)
+                total = (x1 - x0 + 1) * (y1 - y0 + 1)
+                check(cnt == total,
+                      f"[{sid}] {key}: шахта {total} тайлов HOLE на '{lv_h.name}' ({cnt})")
+                wpx = float(wf[0]) if key == "hole_from" else float(wt[0])
+                check(x0 <= wpx <= x1 + 1,
+                      f"[{sid}] {key}: точка марша внутри шахты по X ({wpx})")
+            # высоты этажей согласованы с геометрией (2.6 м между этажами)
+            oy_f = levels[fl].raw["origin"][1]
+            oy_t = levels[tl].raw["origin"][1]
+            check(abs(abs(oy_t - oy_f) - abs(rise)) < 0.001,
+                  f"[{sid}] подъём марша равен разности высот этажей ({rise})")
+            # крутизна: ступень не выше 0.2 м, проступь не уже 0.25 м
+            n = max(2, int(-(-abs(rise) // 0.19)))
+            check(abs(rise) / n <= 0.20, f"[{sid}] высота ступени {abs(rise) / n:.3f} м ≤ 0.20")
+            check(run / n >= 0.25, f"[{sid}] проступь {run / n:.3f} м ≥ 0.25")
+            check(run <= abs(float(wt[0]) - float(wf[0])) + 0.01,
+                  f"[{sid}] длина прогона не больше проекции марша")
+        for nav, slv, tag in ((nav_f, fl, "nav_from"), (nav_t, tl, "nav_to")):
+            lv_n = levels[slv]
+            nx, ny = int(nav[0]), int(nav[1])
+            check(lv_n.walkable(nx, ny), f"[{sid}] {tag} проходим ({nx},{ny}) на '{lv_n.name}'")
+            check((nx, ny) in bfs(lv_n, *spawns[slv]),
+                  f"[{sid}] {tag} достижим от спавна '{lv_n.name}'")
+            blk_n = lv_n.ai_blocked()
+            check(lv_n.ai_walkable(nx, ny, blk_n),
+                  f"[{sid}] {tag} доступен для AI ({nx},{ny})")
+    for a, b in ((0, 1), (0, 3), (0, 2)):
+        check((a, b) in pairs, f"есть переход {a}↔{b}")
 
-    def has_hatch(a, b):
-        for d in plan["levels"]:
-            for h in d["hatches"]:
-                if d["id"] == a and h["to"] == b:
+    # --- поручни проёмов: на своих этажах, в границах, достаточно ---
+    rails = plan["rails"]
+    check(len(rails) >= 5, f"поручни проёмов заданы ({len(rails)} ≥ 5)")
+    for r in rails:
+        rl = int(r["lv"])
+        check(0 <= rl <= 3, f"поручень на существующем этаже ({rl})")
+        (x0, z0), (x1, z1) = r["from"], r["to"]
+        lv_r = levels[rl]
+        inside = 0 <= x0 <= lv_r.w and 0 <= x1 <= lv_r.w and 0 <= z0 <= lv_r.h and 0 <= z1 <= lv_r.h
+        check(inside, f"поручень этажа {rl} в границах ({x0},{z0})-({x1},{z1})")
+        # поручень стоит у проёма: точка на полу/шахте ИЛИ страж края шахты
+        # (соседний тайл за поручнем — HOLE)
+        def near_hole(px, pz):
+            tx, tz = int(px), int(pz)
+            if lv_r.tile(tx, tz) == HOLE:
+                return True
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if lv_r.tile(tx + dx, tz + dy) == HOLE:
                     return True
-        return False
-    for a, b in ((0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 0)):
-        check(has_hatch(a, b), f"есть люк {a}→{b} и обратно")
+            return False
+        on_edge = any(near_hole(px, pz)
+                      for px, pz in ((x0, z0), (x1, z1)))
+        check(on_edge, f"поручень этажа {rl} привязан к проёму")
 
     # --- двери соединяют две проходимые плитки ---
+    # (дверь пристройки (31,28) соединяет этажи — проверяется в блоке лестниц)
+    door_link_tiles = set()
+    for s in plan["stairs"]:
+        if s.get("door", False):
+            door_link_tiles.add((int(float(s["w_from"][0]) // 1), int(float(s["w_from"][1]) // 1)))
     for lv in levels:
         for d in lv.doors:
+            if (d["x"], d["y"]) in door_link_tiles:
+                continue
             n1 = lv.walkable(d["x"], d["y"] - 1) or lv.tile(d["x"], d["y"] - 1) in (DOOR, FRONT)
             n2 = lv.walkable(d["x"], d["y"] + 1) or lv.tile(d["x"], d["y"] + 1) in (DOOR, FRONT)
             w1 = lv.walkable(d["x"] - 1, d["y"]) or lv.tile(d["x"] - 1, d["y"]) in (DOOR, FRONT)
@@ -318,10 +403,13 @@ def main():
                     if lv.ai_walkable(nx, ny, blk) and (nx, ny) in reach:
                         cand = (nx, ny)
             check(cand is not None, f"[{lv.name}] AI дойдёт до '{c['label']}'")
-        for h in lv.hatches:
-            cand = any(lv.ai_walkable(h["x"] + dx, h["y"] + dy, blk)
-                       for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
-            check(cand, f"[{lv.name}] AI дойдёт до люка ({h['x']},{h['y']})")
+        for s in plan["stairs"]:
+            for key, slv in (("nav_from", int(s["from_lv"])), ("nav_to", int(s["to_lv"]))):
+                if slv != lv.id:
+                    continue
+                nx, ny = int(s[key][0]), int(s[key][1])
+                check(lv.ai_walkable(nx, ny, blk),
+                      f"[{lv.name}] AI дойдёт до лестницы '{s['id']}' ({key} {nx},{ny})")
 
     # --- ФИКСИРОВАННЫЕ предметы: каждый в своём контейнере плана ---
     # (порт HousePlan.reset_items: никакой случайной раздачи)
