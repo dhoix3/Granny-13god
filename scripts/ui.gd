@@ -23,7 +23,6 @@ var hover_rects: Array[Rect2] = []
 var slider_rects: Array[Rect2] = []
 var diff_rects: Array[Rect2] = []
 var _hover_anim: Dictionary = {}
-var _saves_cache: Array[SaveSystem.SlotMeta] = []
 var _last_ui_state := -1
 
 const BONE := Color(0.90, 0.87, 0.80)
@@ -52,7 +51,6 @@ func text_w(text: String, f: Font, sz: int) -> float:
 func update_hover(_state: int) -> void:
 	if game != null and game.state != _last_ui_state:
 		_last_ui_state = game.state
-		_refresh_saves_cache()
 		hover_idx = -1
 		hover_row_frac = 0.5
 		return  # ждём перерисовку нового экрана — старые прямоугольники невалидны
@@ -80,17 +78,6 @@ func hover_diff_index() -> int:
 		if diff_rects[i].has_point(mp):
 			return i
 	return -1
-
-func _refresh_saves_cache() -> void:
-	_saves_cache.clear()
-	for m in SaveSystem.read_all_metas():
-		_saves_cache.append(m)
-
-func _saves_meta(i: int) -> SaveSystem.SlotMeta:
-	if i >= 0 and i < _saves_cache.size():
-		return _saves_cache[i]
-	var m := SaveSystem.SlotMeta.new()
-	return m
 
 # ------------------------------------------------------------------ helpers
 
@@ -203,7 +190,6 @@ func _draw() -> void:
 	var H := size.y
 	if game.state != _last_ui_state:
 		_last_ui_state = game.state
-		_refresh_saves_cache()
 		hover_idx = -1
 	match game.state:
 		GrannyGame.STATE_TITLE:
@@ -214,8 +200,6 @@ func _draw() -> void:
 			_draw_help(W, H)
 		GrannyGame.STATE_SETTINGS:
 			_draw_settings(W, H)
-		GrannyGame.STATE_SAVE, GrannyGame.STATE_LOAD:
-			_draw_saves(W, H)
 		GrannyGame.STATE_INTRO:
 			_draw_intro(W, H)
 		GrannyGame.STATE_PLAY:
@@ -279,16 +263,15 @@ func _draw_title(W: float, H: float) -> void:
 	var my := 296 * u + (H - 720 * u) * 0.25
 	for i in game.menu_items.size():
 		var sel := i == game.menu_idx
-		var inactive := (i == 0 or i == 2) and not game.has_saves
 		var hk := _hover_boost(i + (1000 if sel else 0))
-		var item_col := Color(0.96, 0.93, 0.87) if sel else (Color(0.40, 0.38, 0.35) if inactive else Color(0.68, 0.65, 0.59))
+		var item_col := Color(0.96, 0.93, 0.87) if sel else Color(0.68, 0.65, 0.59)
 		var rect := Rect2(lm - 10 * u, my - 30 * u, 400 * u, 46 * u)
 		hover_rects.append(rect)
 		if sel:
 			var pulse := 0.36 + 0.06 * sin(game.time * 3.0)
 			_panel(rect, Color(0.42, 0.10, 0.09, pulse), BLOOD, 2.0)
 			_text(lm, my, "►", int(26 * u), BLOOD)
-		elif hk > 0.02 and not inactive:
+		elif hk > 0.02:
 			_panel(rect, Color(0.42, 0.10, 0.09, 0.22 * hk), Color(0.74, 0.16, 0.13, 0.4 * hk), 1.4)
 		var slide := 8.0 * u * hk if not sel else 0.0
 		_text(lm + 30 * u + slide, my, game.menu_items[i], int((25 if sel else 22) * u), item_col)
@@ -659,47 +642,6 @@ func _draw_settings(W: float, H: float) -> void:
 			_ctext(px + pw - 130.0 * u, y + row_h * 0.63, val, int(16 * u), BONE if val == "ВКЛ" else DIM)
 		y += row_h
 	_ctext(W * 0.5, y + 34.0 * u, "мышь: клик по переключателю · клик по полосе ставит значение", int(13 * u), Color(0.58, 0.56, 0.50, 0.8))
-
-# ------------------------------------------------------------------ save/load
-
-func _draw_saves(W: float, H: float) -> void:
-	var u := _u()
-	hover_rects.clear()
-	slider_rects.clear()
-	_menu_bg(W, H, Color(0.008, 0.008, 0.013, 0.96))
-	var is_save := game.state == GrannyGame.STATE_SAVE
-	_shadow_bctext(W * 0.5, 70 * u, "СОХРАНИТЬ ИГРУ" if is_save else "ЗАГРУЗИТЬ ИГРУ", int(34 * u), BONE, 3.0)
-	_ctext(W * 0.5, 106 * u, "выбери слот" if is_save else "загрузка заменит текущий день", int(14 * u), DIM)
-	var pw := minf(680.0 * u, W - 80.0)
-	var px := W * 0.5 - pw * 0.5
-	var card_h := minf(96.0 * u, (H - 200.0 * u) / 4.0 - 14.0)
-	var y := 136.0 * u
-	for i in SaveSystem.ALL_SLOTS.size():
-		var m := _saves_meta(i)
-		var sel := i == game.save_idx
-		var rect := Rect2(px, y, pw, card_h)
-		hover_rects.append(rect)
-		var border := Color(0.74, 0.16, 0.13, 0.85) if sel else Color(0.45, 0.42, 0.38, 0.5)
-		var fill := Color(0.09, 0.05, 0.06, 0.92) if sel else Color(0.055, 0.055, 0.07, 0.92)
-		if not m.exists and not is_save:
-			fill = Color(0.04, 0.04, 0.05, 0.92)
-		_panel(rect, fill, border, 2.4 if sel else 1.4)
-		var name_col := BONE if m.exists else DIM
-		_btext(px + 20 * u, y + card_h * 0.36, SaveSystem.slot_label(SaveSystem.ALL_SLOTS[i]), int(18 * u), name_col)
-		if m.exists:
-			var played := str(int(m.play_time) / 60) + ":" + str(int(m.play_time) % 60).pad_zeros(2)
-			var line := "%s · день %d/%d · замки %d/3 · время %s · %s" % [
-				m.diff_name, m.day, m.max_days, m.locks, played, _fmt_saved(m.saved_unix),
-			]
-			_text(px + 20 * u, y + card_h * 0.66, line, int(13 * u), Color(0.72, 0.68, 0.60))
-		else:
-			_text(px + 20 * u, y + card_h * 0.66, "— пусто —", int(13 * u), Color(0.42, 0.40, 0.37))
-		y += card_h + 14.0
-	_ctext(W * 0.5, y + 26.0 * u, "Enter — " + ("записать" if is_save else "загрузить") + "    Esc — назад", int(14 * u), DIM)
-
-func _fmt_saved(unix: int) -> String:
-	var dt := Time.get_datetime_dict_from_unix_time(unix)
-	return "%02d.%02d %02d:%02d" % [dt.day, dt.month, dt.hour, dt.minute]
 
 # ------------------------------------------------------------------ caught
 

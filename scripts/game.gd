@@ -13,8 +13,6 @@ const STATE_WIN := 6
 const STATE_OVER := 7
 const STATE_HELP := 8
 const STATE_SETTINGS := 9
-const STATE_SAVE := 10
-const STATE_LOAD := 11
 
 const WIN_DOOR := 0
 const WIN_CAR := 1
@@ -120,15 +118,13 @@ var menu_idx := 0
 var diff_idx_menu := 1
 var pause_idx := 0
 var settings_idx := 0
-var save_idx := 0
 var diff_return := 0
 var settings_return := 0
-var save_return := 0
-var has_saves := false
 var title_hint := ""
 var title_hint_t := 0.0
-var menu_items := ["ПРОДОЛЖИТЬ", "НОВАЯ ИГРА", "ЗАГРУЗИТЬ ИГРУ", "СЛОЖНОСТЬ", "НАСТРОЙКИ", "КАК ИГРАТЬ", "ВЫХОД"]
-var pause_items := ["ПРОДОЛЖИТЬ", "СОХРАНИТЬ ИГРУ", "ЗАГРУЗИТЬ ИГРУ", "СЛОЖНОСТЬ", "НАСТРОЙКИ", "В ГЛАВНОЕ МЕНЮ", "ВЫХОД ИЗ ИГРЫ"]
+# система сохранений удалена по решению проекта: меню — только новая игра
+var menu_items := ["НОВАЯ ИГРА", "СЛОЖНОСТЬ", "НАСТРОЙКИ", "КАК ИГРАТЬ", "ВЫХОД"]
+var pause_items := ["ПРОДОЛЖИТЬ", "СЛОЖНОСТЬ", "НАСТРОЙКИ", "В ГЛАВНОЕ МЕНЮ", "ВЫХОД ИЗ ИГРЫ"]
 var settings: GameSettings
 
 var throwns: Array[ThrownBottle] = []
@@ -197,14 +193,10 @@ func _ready() -> void:
 		touch.setup(self)
 
 	settings.apply(get_viewport())
-	_refresh_save_cache()
 	reset_to_title()
 	if OS.get_cmdline_user_args().has("--autotest"):
 		_autotest = load("res://tests/autotest.gd").new()
 		_autotest.run(self)
-
-func _refresh_save_cache() -> void:
-	has_saves = SaveSystem.has_any_save()
 
 func look_scale() -> float:
 	return settings.mouse_sensitivity if settings != null else 1.0
@@ -358,15 +350,11 @@ func _on_key(k: int) -> void:
 				_set_state(STATE_TITLE)
 		STATE_SETTINGS:
 			_on_key_settings(k)
-		STATE_SAVE, STATE_LOAD:
-			_on_key_saves(k)
 		STATE_INTRO:
 			if k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE or k == KEY_ESCAPE:
 				_set_state(STATE_PLAY)
 				fade_t = 1.0
 				push_subtitle("Найди три ключа и открой входную дверь.", 4.0, false)
-				SaveSystem.save_run(self, SaveSystem.AUTO)
-				_refresh_save_cache()
 		STATE_PLAY:
 			if k == KEY_ESCAPE:
 				_set_state(STATE_PAUSE)
@@ -415,33 +403,18 @@ func _on_key(k: int) -> void:
 func _activate_title_item() -> void:
 	match menu_idx:
 		0:
-			var slot := SaveSystem.latest_slot()
-			if slot == "":
-				title_hint = "Пока нет сохранений. Начни новую игру."
-				title_hint_t = 3.5
-			elif SaveSystem.load_run(self, slot):
-				_refresh_save_cache()
-				push_subtitle("Загружено: день " + str(day) + ".", 3.0, false)
-			else:
-				title_hint = "Не удалось загрузить сохранение."
-				title_hint_t = 3.0
-		1:
 			start_game()
-		2:
-			save_return = 0
-			save_idx = 0
-			_set_state(STATE_LOAD)
-		3:
+		1:
 			diff_return = 0
 			diff_idx_menu = diff_index
 			_set_state(STATE_DIFF)
-		4:
+		2:
 			settings_return = 0
 			settings_idx = 0
 			_set_state(STATE_SETTINGS)
-		5:
+		3:
 			_set_state(STATE_HELP)
-		6:
+		4:
 			get_tree().quit()
 
 func _activate_pause_item() -> void:
@@ -449,24 +422,16 @@ func _activate_pause_item() -> void:
 		0:
 			_set_state(STATE_PLAY)
 		1:
-			save_return = 1
-			save_idx = 0
-			_set_state(STATE_SAVE)
-		2:
-			save_return = 1
-			save_idx = 0
-			_set_state(STATE_LOAD)
-		3:
 			diff_return = 1
 			diff_idx_menu = diff_index
 			_set_state(STATE_DIFF)
-		4:
+		2:
 			settings_return = 1
 			settings_idx = 0
 			_set_state(STATE_SETTINGS)
-		5:
+		3:
 			reset_to_title()
-		6:
+		4:
 			get_tree().quit()
 
 func _menu_click() -> void:
@@ -497,11 +462,6 @@ func _menu_click() -> void:
 				else:
 					pause_idx = ui.hover_idx
 					Audio.play("ui_move", 0.5, 1.0)
-		STATE_SAVE, STATE_LOAD:
-			if ui.hover_idx >= 0 and ui.hover_idx < SaveSystem.ALL_SLOTS.size():
-				save_idx = ui.hover_idx
-				Audio.play("ui_select", 0.6, 1.0)
-				_activate_save_slot()
 		STATE_HELP:
 			_set_state(STATE_TITLE)
 		STATE_WIN, STATE_OVER:
@@ -627,45 +587,6 @@ func _close_settings() -> void:
 	settings.save_settings()
 	_set_state(STATE_PAUSE if settings_return == 1 else STATE_TITLE)
 
-func _on_key_saves(k: int) -> void:
-	var n := SaveSystem.ALL_SLOTS.size()
-	if k == KEY_UP or k == KEY_W:
-		save_idx = (save_idx + n - 1) % n
-		Audio.play("ui_move", 0.5, 1.0)
-	elif k == KEY_DOWN or k == KEY_S:
-		save_idx = (save_idx + 1) % n
-		Audio.play("ui_move", 0.5, 1.0)
-	elif k == KEY_ENTER or k == KEY_KP_ENTER or k == KEY_SPACE:
-		Audio.play("ui_select", 0.6, 1.0)
-		_activate_save_slot()
-	elif k == KEY_ESCAPE or k == KEY_BACKSPACE:
-		_set_state(STATE_PAUSE if save_return == 1 else STATE_TITLE)
-
-func _activate_save_slot() -> void:
-	var slot: String = SaveSystem.ALL_SLOTS[save_idx]
-	if state == STATE_SAVE:
-		if SaveSystem.save_run(self, slot):
-			_refresh_save_cache()
-			Audio.play("unlock", 0.6, 1.1)
-			if save_return == 1:
-				toast_msg("Сохранено: " + SaveSystem.slot_label(slot), 2.6, TK_OK)
-			else:
-				title_hint = "Сохранено: " + SaveSystem.slot_label(slot)
-				title_hint_t = 3.0
-			_set_state(STATE_PAUSE if save_return == 1 else STATE_TITLE)
-		else:
-			toast_msg("Ошибка сохранения.", 2.4, TK_ERR)
-	else:
-		var m := SaveSystem.read_meta(slot)
-		if not m.exists:
-			Audio.play("ui_move", 0.4, 0.6)
-			return
-		if SaveSystem.load_run(self, slot):
-			_refresh_save_cache()
-			push_subtitle("Загружено: день " + str(day) + ".", 3.0, false)
-		else:
-			toast_msg("Не удалось загрузить сохранение.", 2.4, TK_ERR)
-
 func _set_state(s: int) -> void:
 	state = s
 	if s == STATE_PLAY:
@@ -712,12 +633,6 @@ func _update_menu_hover() -> void:
 			if idx >= 0 and idx < settings_row_count() and idx != settings_idx:
 				settings_idx = idx
 				Audio.play("ui_move", 0.45, 1.0)
-		STATE_SAVE, STATE_LOAD:
-			var idx := ui.hover_idx
-			if idx >= 0 and idx < SaveSystem.ALL_SLOTS.size() and idx != save_idx:
-				save_idx = idx
-				Audio.play("ui_move", 0.45, 1.0)
-
 func _update_music_for_state() -> void:
 	if Audio == null:
 		return
@@ -725,8 +640,8 @@ func _update_music_for_state() -> void:
 		STATE_TITLE, STATE_DIFF, STATE_HELP:
 			Audio.set_music("music_menu")
 			Audio.music_energy = 1.0
-		STATE_SETTINGS, STATE_SAVE, STATE_LOAD:
-			if settings_return == 0 and state == STATE_SETTINGS or save_return == 0 and (state == STATE_SAVE or state == STATE_LOAD):
+		STATE_SETTINGS:
+			if settings_return == 0 and state == STATE_SETTINGS:
 				Audio.set_music("music_menu")
 			Audio.music_energy = 1.0
 		STATE_INTRO, STATE_PLAY, STATE_CAUGHT, STATE_WIN, STATE_OVER:
@@ -749,7 +664,6 @@ func reset_to_title() -> void:
 	menu_idx = 0
 	title_hint = ""
 	title_hint_t = 0.0
-	_refresh_save_cache()
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	player.place_at(0, 15.5, 27.2, -PI * 0.5 + 0.06)
 	player.pitch = -0.10
@@ -1036,8 +950,6 @@ func _update_caught(dt: float) -> void:
 			_set_state(STATE_PLAY)
 			push_subtitle("День " + str(day) + ". Она снова где-то в доме...", 4.0, false)
 			Audio.play("thunder", 0.5, 1.0)
-			SaveSystem.save_run(self, SaveSystem.AUTO)
-			_refresh_save_cache()
 
 func player_local() -> Vector2:
 	var lv: LevelData = world.levels[player.level]

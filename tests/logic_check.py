@@ -489,6 +489,30 @@ def main():
     # --- спавн игрока и бабушки не совпадают ---
     check(spawns[0] != (int(gs["x"] // 1), int(gs["y"] // 1)), "спавны игрока и Гренни различаются")
 
+    # --- система сохранений удалена: обращений к SaveSystem быть не должно ---
+    import os  # noqa: F811 (уже импортирован выше)
+    check(not os.path.exists(os.path.join(ROOT, "scripts", "save_system.gd")),
+          "файл scripts/save_system.gd удалён")
+    _forbidden = ["SaveSystem", "save_run", "load_run", "STATE_SAVE", "STATE_LOAD",
+                  "has_saves", "save_idx", "save_return"]
+    _gd_files = []
+    for _n in sorted(os.listdir(os.path.join(ROOT, "scripts"))):
+        if _n.endswith(".gd"):
+            _gd_files.append(_n)
+    for _fname in _gd_files:
+        with open(os.path.join(ROOT, "scripts", _fname), encoding="utf-8") as _fh:
+            _text = _fh.read()
+        for tok in _forbidden:
+            check(tok not in _text,
+                  f"{_fname} не ссылается на {tok}")
+    with open(os.path.join(ROOT, "tests", "autotest.gd"), encoding="utf-8") as _fh:
+        _at_text = _fh.read()
+    for tok in ["SaveSystem", "save_run", "load_run", "STATE_SAVE", "STATE_LOAD"]:
+        check(tok not in _at_text, f"autotest.gd не ссылается на {tok}")
+    with open(os.path.join(ROOT, "project.godot"), encoding="utf-8") as _fh:
+        _pj = _fh.read()
+    check("SaveSystem" not in _pj, "project.godot без SaveSystem")
+
     print(f"LOGIC CHECK: checks={checks} fails={len(fails)}")
     if fails:
         sys.exit(1)

@@ -568,7 +568,7 @@ func run(pgame: GrannyGame) -> void:
 	var sens_before: float = g.settings.mouse_sensitivity
 	var shadows_before: bool = g.settings.flashlight_shadows
 	g._set_state(g.STATE_TITLE)
-	g.menu_idx = 4
+	g.menu_idx = 2
 	g._activate_title_item()
 	_check(g.state == g.STATE_SETTINGS, "title menu opens settings")
 	g.settings_idx = 3
@@ -610,108 +610,56 @@ func run(pgame: GrannyGame) -> void:
 	_check(g.settings.fullscreen == fs_before, "F11 toggles fullscreen back")
 	g.settings.save_settings()
 
-	# --- СОХРАНЕНИЯ v2: предмет в руках и на полу восстанавливаются ---
+	# --- СОХРАНЕНИЯ УДАЛЕНЫ: зависимостей и кнопок быть не должно ---
+	_check(not FileAccess.file_exists("res://scripts/save_system.gd"),
+		"save system script removed from project")
+	var save_menu_bad := false
+	for it in g.menu_items:
+		var s := str(it)
+		if "ЗАГРУЗ" in s or "СОХРАН" in s or s == "ПРОДОЛЖИТЬ":
+			save_menu_bad = true
+	_check(not save_menu_bad and str(g.menu_items[0]) == "НОВАЯ ИГРА",
+		"title menu starts with new game, no save items")
+	var pause_save_bad := false
+	for it in g.pause_items:
+		var ps := str(it)
+		if "ЗАГРУЗ" in ps or "СОХРАН" in ps:
+			pause_save_bad = true
+	_check(not pause_save_bad and g.pause_items.size() == 5,
+		"pause menu without save/load items")
+	# новая игра запускается напрямую и не наследует прогресс прошлой сессии
 	g.diff_index = 1
 	g.start_game()
 	g.diff.god_mode = true
 	g._set_state(g.STATE_PLAY)
 	g.fade_t = 0.0
-	g.clear_ground_items()
-	g.give_item(Items.KEY)
+	g.day = 4
+	g.max_days = 7
 	g.locks[0] = true
-	g.play_time = 77.0
-	g.player.place_at(0, 14.5, 12.5, 1.0)
-	await _frames(4)
-	var save_pos := g.player_local()
-	g.spawn_ground_item(Items.BOTTLE, 0, 15.5, 13.5)
-	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[0]), "save_run writes slot1")
-	var meta := SaveSystem.read_meta(SaveSystem.SLOTS[0])
-	_check(meta.exists, "slot1 meta exists")
-	_check(meta.day == 1 and meta.locks == 1 and meta.max_days == 5, "slot1 meta fields correct")
-	_check(SaveSystem.latest_slot() != "", "latest slot found")
-	g.held_item = Items.NONE
-	g.player.set_held(0)
-	g.dart_ammo = 0
-	g.locks[0] = false
-	g.day = 3
-	g.play_time = 999.0
-	g.clear_ground_items()
-	g.player.place_at(0, 24.5, 27.5, 2.5)
-	var cont0 = g.world.levels[0].containers[0]
-	cont0.searched = true
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[0]), "load_run restores slot1")
-	_check(g.day == 1, "load restores day")
-	_check(g.max_days == 5, "load restores max days")
-	_check(g.locks[0], "load restores locks")
-	_check(g.held_item == Items.KEY, "load restores held item")
-	_check(g.dart_ammo == 0, "load restores dart ammo")
-	_check(g.ground_items.size() == 1, "load restores ground items")
-	_check(absf(g.play_time - 77.0) < 0.5, "load restores play time")
-	_check(g.player.level == 0, "load restores player level")
-	var plp := g.player_local()
-	_check(Vector2(plp.x - save_pos.x, plp.y - save_pos.y).length() < 0.6, "load restores position")
-	_check(not cont0.searched, "load resets searched containers")
-	_check(g.state == g.STATE_PLAY, "load enters play state")
-	_check(g.diff.name == "НОРМАЛЬНО", "load restores difficulty")
-
-	# --- миграция старого сейва v1: без ошибок, предметы раздаются заново ---
-	var v1_save := {
-		"meta": {"diff_name": "НОРМАЛЬНО", "diff_index": 1, "day": 2, "max_days": 5, "locks": 2},
-		"state": {
-			"version": 1,
-			"diff_index": 1, "day": 2, "max_days": 5, "play_time": 300.0, "deaths": 1,
-			"inv": [Items.KEY, Items.CROWBAR],
-			"locks": [true, true, false], "lock4": false,
-			"car_key_installed": false, "car_battery_installed": false,
-			"photo_taken": false, "garage_open": false,
-			"player": {"level": 0, "x": 5.5, "y": 8.5, "angle": 0.0},
-			"granny": {"level": 0, "x": 20.5, "y": 20.5, "angle": 0.0},
-			"cat": {"fed": false, "angry": false, "x": 9.5, "y": 5.3},
-			"searched_containers": [{"lv": 0, "x": -5, "y": -5}],
-			"open_doors": [], "armed_traps": [],
-		},
-	}
-	var fw2 := FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw2.store_string(JSON.stringify(v1_save))
-	fw2.close()
-	var items_before := 0
-	for lvx in g.world.levels:
-		for cx in lvx.containers:
-			if cx.item_id != Items.NONE:
-				items_before += 1
-	_check(SaveSystem.load_run(g, "slot3"), "v1 save loads without error")
-	_check(g.state == g.STATE_PLAY, "v1 migration enters play state")
-	_check(g.held_item == Items.NONE, "v1 migration clears inventory (old house incompatible)")
-	_check(g.locks[0] and g.locks[1], "v1 migration keeps lock progress")
-	_check(g.day == 2, "v1 migration keeps day")
-	var items_after := 0
-	for lvx in g.world.levels:
-		for cx in lvx.containers:
-			if cx.item_id != Items.NONE:
-				items_after += 1
-	_check(items_after >= items_before - 1, "v1 migration redistributes items (%d → %d)" % [items_before, items_after])
-
-	# --- экраны сохранения/загрузки через меню паузы ---
-	g._set_state(g.STATE_PAUSE)
-	g.pause_idx = 1
-	g._activate_pause_item()
-	_check(g.state == g.STATE_SAVE, "pause opens save screen")
-	await _frames(2)
-	await _shot("19_saves")
-	g.save_idx = 2  # ALL_SLOTS[2] == "slot2"
-	g._activate_save_slot()
-	_check(g.state == g.STATE_PAUSE, "saving returns to pause")
-	_check(SaveSystem.read_meta(SaveSystem.SLOTS[1]).exists, "slot2 written from UI")
-	g._set_state(g.STATE_PAUSE)
-	g.pause_idx = 2
-	g._activate_pause_item()
-	_check(g.state == g.STATE_LOAD, "pause opens load screen")
-	g._on_key(KEY_ESCAPE)
-	_check(g.state == g.STATE_PAUSE, "load screen Esc returns to pause")
-	g._set_state(g.STATE_TITLE)
+	g.locks[1] = true
+	g.held_item = Items.KEY
+	g.player.set_held(Items.KEY)
+	g.reset_to_title()
+	_check(g.state == g.STATE_TITLE, "exit run returns to title")
 	g.menu_idx = 0
 	g._activate_title_item()
-	_check(g.state == g.STATE_PLAY, "continue loads latest save")
+	_check(g.state == g.STATE_INTRO, "new game starts directly from title (intro)")
+	g._on_key(KEY_ENTER)
+	_check(g.state == g.STATE_PLAY, "new game intro enters play")
+	_check(g.day == 1 and g.max_days == 5, "new game resets day counters (no carry-over)")
+	_check(not g.locks[0] and not g.locks[1], "new game resets locks")
+	_check(g.held_item == Items.NONE and g.player.held_id == 0, "new game starts empty-handed")
+	# бывшая точка автосейва (интро) и переход дня работают без модуля сохранений
+	g._set_state(g.STATE_INTRO)
+	g._on_key(KEY_ENTER)
+	_check(g.state == g.STATE_PLAY, "intro-to-play transition works without autosave")
+	g.start_game()
+	g._set_state(g.STATE_CAUGHT)
+	g.caught_t = 0.0
+	g._update_caught(999.0)  # путь смены дня, где раньше был автосейв
+	await _frames(2)
+	_check(g.day == 2 and (g.state == g.STATE_PLAY or g.state == g.STATE_OVER),
+		"day rollover runs without save system (day=%d state=%d)" % [g.day, g.state])
 
 	# --- музыка, амбиент и 3D-звук ---
 	_check(Audio.streams.has("music_menu") and Audio.streams.has("music_ambient"), "music tracks generated")
@@ -777,11 +725,13 @@ func run(pgame: GrannyGame) -> void:
 		if not covered:
 			all_cover = false
 	_check(all_cover, "every menu rect covers its own center")
-	g.menu_idx = 2
+	# сохранений нет: первый пункт — НОВАЯ ИГРА, запускает игру напрямую
+	g.menu_idx = 0
 	g._activate_title_item()
-	_check(g.state == g.STATE_LOAD, "title menu opens load screen")
-	g._on_key(KEY_ESCAPE)
-	_check(g.state == g.STATE_TITLE, "load screen Esc from title returns to title")
+	_check(g.state == g.STATE_INTRO, "title menu starts new game directly (intro)")
+	g._on_key(KEY_ENTER)
+	_check(g.state == g.STATE_PLAY, "intro Enter enters play")
+	g.reset_to_title()
 
 	# --- мышь в паузе ---
 	g._set_state(g.STATE_PAUSE)
@@ -800,57 +750,6 @@ func run(pgame: GrannyGame) -> void:
 	_check(g.state == g.STATE_PLAY, "clicking highlighted pause item resumes")
 	g._set_state(g.STATE_PAUSE)
 	await _frames(2)
-
-	# --- повреждённые и отсутствующие сейвы ---
-	g._set_state(g.STATE_PLAY)
-	g.fade_t = 0.0
-	var udir := DirAccess.open("user://")
-	udir.make_dir_recursive("saves")
-	var fw := FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw.store_string("{это не json!!!")
-	fw.close()
-	var bad_meta := SaveSystem.read_meta(SaveSystem.SLOTS[2])
-	_check(not bad_meta.exists, "corrupted json reports missing meta")
-	_check(not SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "corrupted json refuses to load")
-	fw = FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw.store_string("{\"meta\": {\"day\": 2}}")
-	fw.close()
-	_check(not SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "json without state refuses to load")
-	_check(g.state == g.STATE_PLAY, "failed load keeps play state")
-	var m_missing := SaveSystem.read_meta("no_such_slot")
-	_check(not m_missing.exists, "missing slot reports missing")
-	_check(not SaveSystem.load_run(g, "no_such_slot"), "missing slot refuses to load")
-	# семантический мусор в валидном json: клампы и фильтры
-	fw = FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw.store_string(JSON.stringify({
-		"meta": {},
-		"state": {
-			"version": 2,
-			"diff_index": 99, "day": 999, "max_days": 0, "deaths": -5, "play_time": -12.0,
-			"player": {"level": 55, "x": -12345.0, "y": -9999.0},
-			"held_item": 3,
-			"ground_items": [{"id": 3, "lv": 0, "x": 999.0, "y": -999.0}, {"id": 77, "lv": 0, "x": 5.5, "y": 5.5}],
-			"armed_traps": [{"lv": 31, "x": -50.0, "y": -50.0}],
-		},
-	}))
-	fw.close()
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "garbage-but-valid save loads")
-	_check(g.diff_index >= 0 and g.diff_index < g.diffs.size(), "diff index clamped")
-	_check(g.max_days >= 1, "max days clamped positive")
-	_check(g.day >= 1 and g.day <= g.max_days, "day clamped into range")
-	_check(g.deaths >= 0, "deaths clamped non-negative")
-	_check(g.play_time >= 0.0, "play time clamped non-negative")
-	_check(g.player.level >= 0 and g.player.level < g.world.levels.size(), "player level clamped")
-	var glv2: LevelData = g.world.levels[g.player.level]
-	var pp2: Vector3 = g.player.global_position - glv2.origin
-	_check(pp2.x >= 0.0 and pp2.x <= glv2.w and pp2.z >= 0.0 and pp2.z <= glv2.h, "player position clamped into level")
-	_check(not glv2.solid_at(pp2.x, pp2.z), "player not stuck inside a wall")
-	_check(g.held_item == Items.NOTE, "invalid held item ids filtered out")
-	_check(g.ground_items.size() <= 1, "ground items in walls filtered out")
-	var trap_total := 0
-	for lvx in g.world.levels:
-		trap_total += lvx.traps.size()
-	_check(trap_total == 0, "garbage trap coords filtered out")
 
 	# --- переработка 2: ресурсы, профили, парящий предмет ---
 	var ui_bold: Font = g.ui.font_bold
@@ -879,6 +778,8 @@ func run(pgame: GrannyGame) -> void:
 	_check(hi_q.normal_enabled, "quality high enables normal maps")
 	_check(hi_q == low_q, "quality mutates same material instance")
 	# парящий предмет: модели построены, видна только удерживаемая
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
 	g.player.set_held(Items.CROSSBOW)
 	await _frames(2)
 	_check(g.player.item_root != null, "item float node exists")
@@ -1064,80 +965,6 @@ func run(pgame: GrannyGame) -> void:
 	g.drop_held(true)
 	g.clear_ground_items()
 
-	# --- РЕГРЕССИЯ 3: сохранение на лестнице восстанавливает высоту ---
-
-	var rs0: Dictionary = HousePlan.PLAN["stairs"][0]
-	var rlva: LevelData = g.world.levels[int(rs0["from_lv"])]
-	var rlvb: LevelData = g.world.levels[int(rs0["to_lv"])]
-	var wfa: Array = rs0["w_from"]
-	var wta: Array = rs0["w_to"]
-	var rpa := Vector2(float(wfa[0]) + rlva.origin.x, float(wfa[1]) + rlva.origin.z)
-	var rpb := Vector2(float(wta[0]) + rlvb.origin.x, float(wta[1]) + rlvb.origin.z)
-	var rmidw := rpa.lerp(rpb, 0.45)
-	var rmidl := Vector2(rmidw.x - rlva.origin.x, rmidw.y - rlva.origin.z)
-	g.player.place_at(0, rmidl.x, rmidl.y, 0.0)
-	var rey := lerpf(rlva.origin.y, rlvb.origin.y, 0.45)
-	g.player.global_position.y = rey
-	g.player.velocity = Vector3.ZERO
-	await _frames(2)
-	g.clear_ground_items()
-	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[1]), "save on stairs writes slot2")
-	# «забыли» высоту: поставить на пол и загрузить — высота вернётся
-	g.player.place_at(0, 24.5, 27.5, 0.0)
-	await _frames(1)
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[1]), "load from stair save works")
-	_check(g.player.level == 0 or g.player.level == 1, "stairs load keeps logical level")
-	var restored_y := g.player.global_position.y
-	_check(absf(restored_y - rey) < 0.45,
-		"stairs save restores height (y=%.2f vs %.2f)" % [restored_y, rey])
-	# после загрузки игрок ДОХОДИТ до чердака физикой (переход работает)
-	var reached := false
-	for i in 14:
-		_press(KEY_W, true)
-		await _frames(60)
-		_press(KEY_W, false)
-		if g.player.level == 1:
-			reached = true
-			break
-	_check(reached, "after stair save/load player still walks up to attic")
-	# сохранение НА ПОЛУ не поднимает игрока в воздух
-	g.player.place_at(1, 12.5, 8.5, 0.0)
-	await _frames(2)
-	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[1]), "save on attic floor")
-	g.player.global_position.y += 2.0
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[1]), "load floor save")
-	_check(g.player.global_position.y < rlvb.origin.y + 0.6, "floor save does not float player")
-
-	# --- РЕГРЕССИЯ 3b: Гренни в середине марша фиксируется у конца ---
-
-	g.diff_index = 1
-	g.start_game()
-	g._set_state(g.STATE_PLAY)
-	g.fade_t = 0.0
-	var rgr = g.granny
-	rgr.spawn(g.world.levels[0], 10.5, 2.75, 0.0)
-	rgr.state = GrannyAI.CLIMB
-	rgr.stair_wish = 1
-	rgr.stair_stage = 1
-	rgr.stair_rev = false
-	rgr.stair_fl = 0
-	rgr.stair_tl = 1
-	rgr.stair_a = rpa
-	rgr.stair_b = rpb
-	rgr.stair_y0 = rlva.origin.y
-	rgr.stair_y1 = rlvb.origin.y
-	# точка на 45% марша — ближе к началу (дом)
-	rgr.x = rmidw.x - rlva.origin.x
-	rgr.y = rmidw.y - rlva.origin.z
-	rgr.stair_world_y = lerpf(rgr.stair_y0, rgr.stair_y1, 0.45)
-	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[0]), "granny mid-march save writes slot1")
-	_check(rgr.stair_stage == 0 and rgr.level == 0, "granny snapped to nearer march end (house side)")
-	var gr_to_a := Vector2(rgr.x + rlva.origin.x - rpa.x, rgr.y + rlva.origin.z - rpa.y).length()
-	_check(gr_to_a < 0.35, "granny rests at march start point (d=%.2f)" % gr_to_a)
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[0]), "load granny mid-march save")
-	_check(g.granny.level == 0, "granny restored on house level")
-	_check(g.granny.stair_wish == 1, "granny keeps stair wish after load")
-
 	# --- РЕГРЕССИЯ 4: единые габариты повёрнутой мебели ---
 
 	var deco_count := 0
@@ -1265,49 +1092,18 @@ func run(pgame: GrannyGame) -> void:
 	g.settings.quality = q_before
 	g._apply_settings_live(4)
 
-	# --- РЕГРЕССИЯ 8: повреждённые поля сейва не роняют игру; атомарная запись ---
-
-	var bad_state := {
-		"meta": {},
-		"state": {
-			"version": 2, "diff_index": "abc", "day": -5, "max_days": 0,
-			"play_time": "xyz", "deaths": null, "lock4": "yes", "locks": [1, "x", null, 7],
-			"held_item": 42, "dart_ammo": 99,
-			"player": {"level": 9, "x": null, "y": "junk", "angle": [], "health": 42.0, "h": "nope"},
-			"granny": [1, 2, 3], "cat": "nope",
-			"containers": [7, {"lv": 2, "x": 1, "y": 1, "item": 4, "s": true}, null],
-			"open_doors": [1, 2, {"lv": 0, "x": 999, "y": -5}],
-			"armed_traps": ["bad", 5.5, {"lv": 0, "x": 15.5, "y": 3.5}],
-			"ground_items": [{"id": 3, "lv": 0, "x": 2.0, "y": 2.0, "fx": "yes"}, 42],
-		},
-	}
-	var sd := DirAccess.open("user://")
-	if sd != null:
-		sd.make_dir_recursive("saves")
-	var bf := FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	bf.store_string(JSON.stringify(bad_state))
-	bf.close()
-	var bad_loaded: bool = SaveSystem.load_run(g, SaveSystem.SLOTS[2])
-	_check(bad_loaded, "malformed-but-valid save loads without crash")
-	_check(g.player.level >= 0 and g.player.level <= 3, "malformed player level clamped")
-	_check(g.player.health > 0.0 and g.player.health <= 1.0, "malformed health clamped")
-	_check(g.max_days >= 1, "malformed max_days clamped")
-	_check(not g.lock4, "malformed bool field defaults false")
-	_check(g.dart_ammo == 3, "malformed dart ammo clamped to max")
-	_check(g.state == g.STATE_PLAY, "malformed load enters play state")
-	_check(g.granny.level >= 0 and g.granny.level <= 3, "malformed granny level clamped")
-	# атомарная запись: tmp-файл не остаётся после сейва
-	g.diff_index = 1
-	g.start_game()
-	g._set_state(g.STATE_PLAY)
-	g.fade_t = 0.0
-	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[2]), "atomic save writes slot3")
-	var sdir := DirAccess.open("user://saves")
-	_check(sdir != null and not sdir.file_exists("slot3.json.tmp"), "no leftover tmp file after save")
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "renamed atomic save loads back")
-
 	# --- РЕГРЕССИЯ 9: выброшенные предметы — 3D-модели на полу и на рампе ---
-
+	# (координаты рампы первой лестницы — были в удалённом save-тесте T3)
+	var rs: Dictionary = HousePlan.PLAN["stairs"][0]
+	var rlva: LevelData = g.world.levels[int(rs["from_lv"])]
+	var rlvb: LevelData = g.world.levels[int(rs["to_lv"])]
+	var rwfa: Array = rs["w_from"]
+	var rwta: Array = rs["w_to"]
+	var rpa := Vector2(float(rwfa[0]) + rlva.origin.x, float(rwfa[1]) + rlva.origin.z)
+	var rpb := Vector2(float(rwta[0]) + rlvb.origin.x, float(rwta[1]) + rlvb.origin.z)
+	var rmidw := rpa.lerp(rpb, 0.45)
+	var rmidl := Vector2(rmidw.x - rlva.origin.x, rmidw.y - rlva.origin.z)
+	var rey := lerpf(rlva.origin.y, rlvb.origin.y, 0.45)
 	g.clear_ground_items()
 	g.player.place_at(0, 15.5, 15.5, 0.0)
 	await _frames(2)
