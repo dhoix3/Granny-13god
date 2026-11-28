@@ -1695,6 +1695,8 @@ func fire_crossbow() -> void:
 	dart_ammo -= 1
 	player.gun_t = 1.0
 	player.reload_t = 1.1
+	player._cb_draw = 0.0
+	player.act_push = 1.0
 	Audio.play("crossbow_shot", 0.9, 1.0)
 	shake = maxf(shake, 0.3)
 	var pl := player_local()
@@ -1720,11 +1722,16 @@ func fire_crossbow() -> void:
 			if Vector2(hx - granny.x, hy - granny.y).length() < 0.42:
 				hit = true
 	if hit:
+		# болт остаётся в Гренни — на пол не падает
 		granny.hit_by_dart(self)
 		Audio.play("dart_hit", 0.8, 1.0)
 		hit_flash = 1.0
 		_spawn_blood(player.level, granny.x + rng.randf_range(-0.15, 0.15), granny.y + rng.randf_range(-0.15, 0.15), 0.55)
 		push_subtitle("Тхэк! Гренни повалилась на пол.", 1.8, false)
+	else:
+		# промах: болт втыкается у стены и остаётся лежать на полу
+		var bd := maxf(0.4, minf(wall_dist, 12.0) - 0.16)
+		spawn_ground_item(Items.DART, player.level, pl.x + dirx * bd, pl.y + diry * bd)
 
 func _spawn_blood(level: int, x: float, y: float, size: float) -> void:
 	var root: Node3D = world.get_root(level)

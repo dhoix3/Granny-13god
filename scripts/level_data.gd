@@ -209,15 +209,21 @@ func rebuild_ai_blocked() -> void:
 	for d in decos:
 		if not d.solid:
 			continue
-		var x0 := int(floor(d.x - d.rx - 0.5))
-		var x1 := int(ceil(d.x + d.rx + 0.5))
-		var y0 := int(floor(d.y - d.ry - 0.5))
-		var y1 := int(ceil(d.y + d.ry + 0.5))
+		# нечётный rot (1/3): мебель развёрнута — rx/ry меняются осями
+		var rx := d.rx
+		var ry := d.ry
+		if d.rot % 2 == 1:
+			rx = d.ry
+			ry = d.rx
+		var x0 := int(floor(d.x - rx - 0.5))
+		var x1 := int(ceil(d.x + rx + 0.5))
+		var y0 := int(floor(d.y - ry - 0.5))
+		var y1 := int(ceil(d.y + ry + 0.5))
 		for y in range(y0, y1 + 1):
 			for x in range(x0, x1 + 1):
 				if x < 0 or y < 0 or x >= w or y >= h:
 					continue
-				if absf(x + 0.5 - d.x) < d.rx + 0.26 and absf(y + 0.5 - d.y) < d.ry + 0.26:
+				if absf(x + 0.5 - d.x) < rx + 0.26 and absf(y + 0.5 - d.y) < ry + 0.26:
 					ai_blocked[y * w + x] = 1
 
 func ai_walkable(x: int, y: int) -> bool:

@@ -27,6 +27,12 @@ var dead := false
 var flashlight_on := true
 var reload_t := 0.0
 var gun_t := 0.0
+# арбалет: узлы модели и фаза тетивы/болта (1 — взведена, 0 — спущена)
+var _cb_root: Node3D = null
+var _cb_bolt: Node3D = null
+var _cb_str_l: MeshInstance3D = null
+var _cb_str_r: MeshInstance3D = null
+var _cb_draw := 1.0
 var act_push := 0.0
 var act_throw := 0.0
 var aim_k := 0.0
@@ -205,19 +211,48 @@ func _build_item_models(slot: Node3D) -> void:
 	slot.add_child(bot)
 	_item_nodes[7] = bot
 
-	# АРБАЛЕТ (8)
+	# АРБАЛЕТ (8): ложа с прикладом, направляющая, дуги, тетива, курок,
+	# прицел; заряженный болт лежит на направляющей (анимируется в _process)
 	var cb := Node3D.new()
-	_part(cb, BoxMesh.new(), Vector3(0.0, 0.0, -0.06), wood, Vector3(0.030, 0.042, 0.30))
-	_part(cb, BoxMesh.new(), Vector3(0.0, 0.026, -0.19), metal, Vector3(0.30, 0.014, 0.014))
-	_part(cb, BoxMesh.new(), Vector3(0.0, 0.010, -0.19), black, Vector3(0.28, 0.003, 0.003))
-	_part(cb, BoxMesh.new(), Vector3(0.0, 0.02, -0.055), brass, Vector3(0.02, 0.024, 0.05))
+	# ложа: приклад (сзади) + шейка + корпус
+	_part(cb, BoxMesh.new(), Vector3(0.0, -0.008, 0.115), wood, Vector3(0.034, 0.052, 0.085), Vector3(0.06, 0.0, 0.0))
+	_part(cb, BoxMesh.new(), Vector3(0.0, -0.004, 0.045), wood, Vector3(0.026, 0.034, 0.09))
+	_part(cb, BoxMesh.new(), Vector3(0.0, 0.002, -0.075), wood, Vector3(0.030, 0.036, 0.17))
+	# направляющая с жёлобом (тёмная планка сверху)
+	_part(cb, BoxMesh.new(), Vector3(0.0, 0.020, -0.075), black, Vector3(0.022, 0.008, 0.20))
+	# дуги (рекурсивный профиль: плечо + наконечник, оба борта)
+	for sx in [-1.0, 1.0]:
+		_part(cb, BoxMesh.new(), Vector3(sx * 0.075, 0.036, -0.155), metal, Vector3(0.135, 0.016, 0.016), Vector3(0.0, 0.0, sx * 0.22))
+		_part(cb, BoxMesh.new(), Vector3(sx * 0.140, 0.050, -0.150), metal, Vector3(0.055, 0.013, 0.014), Vector3(0.0, 0.0, sx * 0.9))
+		_part(cb, BoxMesh.new(), Vector3(sx * 0.012, 0.048, -0.228), brass, Vector3(0.03, 0.020, 0.012))
+	# тетива: два сегмента от наконечников дуг к срединному замку
+	_cb_str_l = _part(cb, BoxMesh.new(), Vector3(-0.070, 0.048, -0.20), paper, Vector3(0.004, 0.004, 0.16))
+	_cb_str_r = _part(cb, BoxMesh.new(), Vector3(0.070, 0.048, -0.20), paper, Vector3(0.004, 0.004, 0.16))
+	# спусковой крючок с.guard-скобой и прицел
+	_part(cb, BoxMesh.new(), Vector3(0.0, -0.024, 0.02), brass, Vector3(0.008, 0.024, 0.010), Vector3(0.5, 0.0, 0.0))
+	_part(cb, BoxMesh.new(), Vector3(0.0, -0.044, 0.01), metal, Vector3(0.016, 0.014, 0.05))
+	_part(cb, BoxMesh.new(), Vector3(0.0, 0.036, -0.02), brass, Vector3(0.006, 0.014, 0.006))
+	# болт на направляющей: виден, когда арбалет заряжен
+	_cb_bolt = Node3D.new()
+	_part(_cb_bolt, _cyl_mesh(0.0042, 0.0042, 0.155, 8), Vector3(0.0, 0.028, -0.055), metal, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
+	_part(_cb_bolt, _cyl_mesh(0.0035, 0.0005, 0.02, 8), Vector3(0.0, 0.028, -0.140), paper, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
+	_part(_cb_bolt, BoxMesh.new(), Vector3(0.0, 0.028, 0.020), red, Vector3(0.018, 0.0035, 0.030))
+	var f1 := BoxMesh.new()
+	_part(_cb_bolt, f1, Vector3(0.006, 0.036, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, 0.35))
+	_part(_cb_bolt, f1, Vector3(-0.006, 0.036, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, -0.35))
+	cb.add_child(_cb_bolt)
 	slot.add_child(cb)
 	_item_nodes[8] = cb
+	_cb_root = cb
 
-	# ДАРТ (9)
+	# ДАРТ (9): древко, стальной наконечник, три красных оперения
 	var dart := Node3D.new()
-	_part(dart, _cyl_mesh(0.004, 0.004, 0.16, 8), Vector3(0.0, 0.0, -0.04), metal, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
-	_part(dart, BoxMesh.new(), Vector3(0.0, 0.0, 0.06), red, Vector3(0.02, 0.004, 0.035))
+	_part(dart, _cyl_mesh(0.0042, 0.0042, 0.16, 8), Vector3(0.0, 0.0, -0.04), metal, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
+	_part(dart, _cyl_mesh(0.0035, 0.0005, 0.022, 8), Vector3(0.0, 0.0, -0.128), paper, Vector3.ONE, Vector3(PI * 0.5, 0.0, 0.0))
+	_part(dart, BoxMesh.new(), Vector3(0.0, 0.0, 0.020), red, Vector3(0.018, 0.0035, 0.030))
+	_part(dart, BoxMesh.new(), Vector3(0.0, 0.010, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, 0.0))
+	_part(dart, BoxMesh.new(), Vector3(0.007, -0.005, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, 2.1))
+	_part(dart, BoxMesh.new(), Vector3(-0.007, -0.005, 0.024), red, Vector3(0.002, 0.016, 0.026), Vector3(0.0, 0.0, -2.1))
 	slot.add_child(dart)
 	_item_nodes[9] = dart
 
@@ -264,6 +299,8 @@ func set_held(id: int) -> void:
 		return
 	held_id = id
 	_appear_k = 0.0  # анимация появления нового предмета
+	if id == 8:
+		_cb_draw = 1.0  # арбалет берём заряженным
 	if _inspect_t >= 0.0:
 		_inspect_t = -1.0
 	# звуки взятия/дропа играет game.gd (give_item/drop_held)
@@ -344,6 +381,24 @@ func _process(_dt: float) -> void:
 		0.235 + sway * 1.6 - inspect_lean * 0.19 + aim * 0.10,
 		-0.155 + bob_y + idle - push * 0.03 - ak * 0.14 + inspect_lean * 0.10,
 		-0.565 + inspect_zoom - ak * 0.10 - push * 0.03 + aim * 0.16)
+	if held_id == 8 and _cb_root != null:
+		# перезарядка: замок едет назад, тетива натягивается, болт кладётся
+		var draw_k := _cb_draw
+		if reload_t > 0.0:
+			draw_k = clampf((reload_t - 0.55) / 0.55, 0.0, 1.0)
+		_cb_draw = draw_k
+		_cb_str_l.position.z = -0.115 - 0.085 * (1.0 - draw_k)
+		_cb_str_r.position.z = -0.115 - 0.085 * (1.0 - draw_k)
+		_cb_str_l.position.y = 0.014 + 0.034 * (1.0 - draw_k)
+		_cb_str_r.position.y = 0.014 + 0.034 * (1.0 - draw_k)
+		_cb_bolt.position.z = -0.005 - 0.095 * (1.0 - draw_k)
+		_cb_bolt.visible = draw_k > 0.12
+		_cb_root.position.z = 0.075 * (1.0 - draw_k)
+		_cb_root.position.y = 0.012 * (1.0 - draw_k) * absf(sin(reload_t * 9.0))
+		# приклад к плечу и подъём линии огня при прицеливании
+		_cb_root.rotation.x = -0.10 * aim
+		_cb_root.position.y += 0.030 * aim
+		_cb_root.position.z += 0.055 * aim
 	item_root.scale = Vector3.ONE * (0.6 + 0.4 * _appear_k)
 
 func place_at(pid: int, x: float, z: float, a: float) -> void:

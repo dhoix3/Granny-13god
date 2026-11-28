@@ -69,6 +69,9 @@ def level_image(lv, plan):
     for d in lv.dec:
         rx = d.get("rx") or 0.5
         ry = d.get("ry") or 0.5
+        # нечётный rot (1/3): мебель развёрнута — оси меняются местами
+        if int(d.get("rot", 0)) % 2 == 1:
+            rx, ry = ry, rx
         cx, cy = d["x"] * S, d["y"] * S
         if d.get("solid", True):
             dr.rectangle([cx - rx * S, cy - ry * S, cx + rx * S, cy + ry * S],
