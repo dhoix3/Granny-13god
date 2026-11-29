@@ -48,8 +48,8 @@ static func _configure(m: StandardMaterial3D, name: String) -> void:
 			m.albedo_texture = tex("wood_floor")
 			m.normal_enabled = ntex("wood_floor") != null
 			m.normal_texture = ntex("wood_floor")
-			m.normal_scale = 0.9
-			m.roughness = 0.60
+			m.normal_scale = 1.1
+			m.roughness = 0.55
 		"wood_dark":
 			m.albedo_texture = tex("wood_dark")
 			m.roughness = 0.66
@@ -156,7 +156,7 @@ static func _configure(m: StandardMaterial3D, name: String) -> void:
 			m.albedo_texture = tex("window")
 			m.emission_enabled = true
 			m.emission_texture = tex("window")
-			m.emission_energy_multiplier = 0.30
+			m.emission_energy_multiplier = 0.50
 			m.roughness = 0.85
 			m.metallic = 0.0
 			m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
@@ -189,8 +189,8 @@ static func _configure(m: StandardMaterial3D, name: String) -> void:
 			m.roughness = 1.0
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			m.emission_enabled = true
-			m.emission = Color(0.22, 0.18, 0.13)
-			m.emission_energy_multiplier = 0.55
+			m.emission = Color(0.20, 0.16, 0.11)
+			m.emission_energy_multiplier = 0.42
 			m.normal_enabled = ntex("plaster") != null
 			m.normal_texture = ntex("plaster")
 			m.normal_scale = 0.5
@@ -209,6 +209,16 @@ static func _configure(m: StandardMaterial3D, name: String) -> void:
 			m.emission = Color(1.0, 0.72, 0.32)
 			m.emission_energy_multiplier = 1.8
 			m.roughness = 0.5
+		"window_glass":
+			# ночное стекло: слабое голубое свечение луны, чтобы окна
+			# читались как источник света изнутри дома (аудит C9)
+			m.albedo_color = Color(0.55, 0.62, 0.72, 0.45)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.emission_enabled = true
+			m.emission = Color(0.45, 0.55, 0.72)
+			m.emission_energy_multiplier = 0.55
+			m.roughness = 0.15
+			m.metallic = 0.2
 		"skin":
 			m.albedo_texture = tex("skin")
 			m.normal_enabled = ntex("skin") != null
@@ -247,6 +257,25 @@ static func _configure(m: StandardMaterial3D, name: String) -> void:
 		"mattress_dark":
 			m.albedo_color = Color(0.38, 0.34, 0.30)
 			m.roughness = 1.0
+		"ember":
+			# угли камина: светящееся основание (раньше падал в серый дефолт)
+			m.albedo_color = Color(0.85, 0.30, 0.10)
+			m.emission_enabled = true
+			m.emission = Color(1.0, 0.38, 0.10)
+			m.emission_energy_multiplier = 1.4
+			m.roughness = 0.8
+		"charcoal":
+			m.albedo_color = Color(0.10, 0.095, 0.09)
+			m.roughness = 0.95
+		"stain":
+			# decal-пятно: альфа-текстура, без затенения (следы времени)
+			m.albedo_texture = tex("stain")
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			m.roughness = 1.0
+		"painting":
+			m.albedo_texture = tex("painting")
+			m.roughness = 0.85
 		_:
 			m.albedo_color = Color(0.6, 0.6, 0.6)
 

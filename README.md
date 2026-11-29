@@ -127,7 +127,7 @@ $LASTEXITCODE
 ```
 
 Ожидаемый результат (проверено реальной сборкой Godot 4.7.2 в headless):
-`AUTOTEST checks=255 fails=0`, код возврата 0, плюс `LOGIC CHECK: checks=828
+`AUTOTEST checks=255 fails=0`, код возврата 0, плюс `LOGIC CHECK: checks=861
 fails=0` у питон-проверки фиксированного плана. При изменении планировки:
 `godot --headless --path . --script res://tools/bake_house.gd`, затем
 `python3 tools/draw_plan.py` для обновления схемы. Тест печатает замер CPU-времени кадра

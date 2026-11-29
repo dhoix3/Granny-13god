@@ -41,6 +41,8 @@ func build(levels_in: Array[LevelData]) -> Node3D:
 		_build_lamps(lv, root)
 		_build_webs(lv, root)
 		_build_stairs(lv, root)
+		_build_dressing(lv, root)
+		_build_door_casings(lv, root)
 	return house
 
 
@@ -284,6 +286,10 @@ func _build_window_trim(lv: LevelData, x: int, y: int, t: int) -> void:
 		# плоскость стены + выступ 0.02 в комнату
 		var p := Vector3(f[1]) + n * 0.02
 		var u := Vector3(1, 0, 0) if absf(n.z) > 0.5 else Vector3(0, 0, 1)
+		# светящееся ночное стекло в проёме (чуть глубже рамы)
+		var gs := _st("window_glass")
+		var gp := p + (Vector3(0.05, 0.30, 0) if absf(n.z) > 0.5 else Vector3(0, 0.30, 0.05))
+		_quad(gs, gp, u * 0.90, Vector3(0, 2.00, 0), n)
 		# низ (подоконник выступает), верх, боковины, переплёт
 		_quad(tr, p + Vector3(0.04, 0, 0) if absf(n.z) > 0.5 else p + Vector3(0, 0, 0.04), u, Vector3(0, 0.28, 0), n)
 		var sill := p + (Vector3(0, 0.30, 0))
@@ -653,19 +659,24 @@ func _rot_yaw(rot: int) -> float:
 	return -PI * 0.5
 
 
-func _box(parent: Node3D, size: Vector3, pos: Vector3, mat_name: String, rot_y: float = 0.0) -> MeshInstance3D:
+func _box(parent: Node3D, size: Vector3, pos: Vector3, mat_name: String, rot = 0.0) -> MeshInstance3D:
+	# rot: float — поворот вокруг Y; Vector3 — полный эйлер (аудит C1)
 	var bm := BoxMesh.new()
 	bm.size = size
 	var mi := MeshInstance3D.new()
 	mi.mesh = bm
 	mi.set_meta("mat", mat_name)
 	mi.position = pos
-	mi.rotation.y = rot_y
+	if typeof(rot) == TYPE_VECTOR3:
+		mi.rotation = rot
+	else:
+		mi.rotation.y = float(rot)
 	parent.add_child(mi)
 	return mi
 
 
-func _cyl(parent: Node3D, radius: float, height: float, pos: Vector3, mat_name: String, rot_x: float = 0.0, rot_z: float = 0.0) -> MeshInstance3D:
+func _cyl(parent: Node3D, radius: float, height: float, pos: Vector3, mat_name: String, rot_x = 0.0, rot_z = 0.0) -> MeshInstance3D:
+	# rot_x: float — наклон вокруг X (плюс rot_z вокруг Z); Vector3 — полный эйлер
 	var cm := CylinderMesh.new()
 	cm.top_radius = radius
 	cm.bottom_radius = radius
@@ -675,8 +686,11 @@ func _cyl(parent: Node3D, radius: float, height: float, pos: Vector3, mat_name: 
 	mi.mesh = cm
 	mi.set_meta("mat", mat_name)
 	mi.position = pos
-	mi.rotation.x = rot_x
-	mi.rotation.z = rot_z
+	if typeof(rot_x) == TYPE_VECTOR3:
+		mi.rotation = rot_x
+	else:
+		mi.rotation.x = rot_x
+		mi.rotation.z = rot_z
 	parent.add_child(mi)
 	return mi
 
@@ -765,72 +779,127 @@ func _build_decos(lv: LevelData, root: Node3D) -> void:
 			body.add_child(cs)
 
 
+func _leg(n: Node3D, x: float, z: float, h: float, r: float, mat: String) -> void:
+	# точёная ножка: пята, ствол, шейка, сапожок (аудит C1)
+	_cyl(n, r * 1.45, 0.05, Vector3(x, 0.025, z), mat)
+	_cyl(n, r * 0.55, h * 0.55, Vector3(x, 0.05 + h * 0.275, z), mat)
+	_cyl(n, r * 0.95, h * 0.22, Vector3(x, 0.05 + h * 0.66, z), mat)
+	_cyl(n, r * 0.30, h * 0.14, Vector3(x, 0.05 + h * 0.86, z), mat)
+	_cyl(n, r * 1.10, 0.04, Vector3(x, h - 0.02, z), mat)
+
+
+func _molding(n: Node3D, w: float, y: float, dep: float, mat: String, over := 0.03) -> void:
+	# трёхслойный карниз/пояс по периметру корпуса
+	for i in 3:
+		var o := over * (3 - i) * 0.34
+		var th := 0.028
+		_box(n, Vector3(w + o * 2.0, th, dep + o * 2.0), Vector3(0, y + i * th, 0), mat)
+
+
+func _plinth(n: Node3D, w: float, dep: float, mat: String) -> void:
+	# цоколь: утопленная тёмная база под корпусом
+	_box(n, Vector3(w * 0.90, 0.09, dep * 0.90), Vector3(0, 0.045, 0), mat)
+
+
+func _door_panel(n: Node3D, cx: float, cy: float, pw: float, ph: float, z: float, mat: String) -> void:
+	# филёнка: рамка + утопленное тёмное поле (z — фронтальная плоскость, −z)
+	_box(n, Vector3(pw, ph, 0.02), Vector3(cx, cy, z), mat)
+	_box(n, Vector3(pw - 0.10, ph - 0.10, 0.015), Vector3(cx, cy, z + 0.012), "black")
+
+
 func _build_furn(n: Node3D, d: LevelData.Deco) -> void:
 	# Все модели строятся в ЛОКАЛЬНЫХ осях узла: front = −z (узел повёрнут
 	# по rot в _build_decos), w = rx*2 вдоль x, dep = ry*2 вдоль z.
+	# Переписано по аудиту C1: никаких голых коробов там, где предмет узнаваем.
 	var w := d.rx * 2.0
 	var dep := d.ry * 2.0
 	match d.kind:
-		0: # bed: изголовье в локальной −x стороне
-			_box(n, Vector3(w, 0.30, dep), Vector3(0, 0.20, 0), "wood_dark")
-			_box(n, Vector3(w - 0.06, 0.20, dep - 0.06), Vector3(0, 0.44, 0), "mattress")
-			_box(n, Vector3(0.10, 0.85, dep), Vector3(-w * 0.5 + 0.05, 0.45, 0), "wood_dark")
-			_box(n, Vector3(w * 0.34, 0.11, dep * 0.55), Vector3(-w * 0.30, 0.58, 0), "paper")
-			_box(n, Vector3(w * 0.56, 0.09, dep - 0.10), Vector3(w * 0.14, 0.56, 0), "fabric_red")
-		1: # table
-			_box(n, Vector3(w, 0.09, dep), Vector3(0, 0.77, 0), "wood_light")
+		0: # bed: точёные стойки, царги, матрас, бельё, две подушки
 			for sx in [-1.0, 1.0]:
 				for sz in [-1.0, 1.0]:
-					_box(n, Vector3(0.08, 0.73, 0.08), Vector3(sx * (w * 0.5 - 0.10), 0.365, sz * (dep * 0.5 - 0.10)), "wood_dark")
-			_box(n, Vector3(w * 0.45, 0.12, dep * 0.55), Vector3(0, 0.66, 0), "wood_dark")
-		2: # sofa: спинка сзади (+z), подушки к передней стороне
-			_box(n, Vector3(w, 0.36, dep), Vector3(0, 0.22, 0), "fabric_green")
-			_box(n, Vector3(w, 0.55, 0.16), Vector3(0, 0.55, dep * 0.5 - 0.08), "fabric_green")
-			_box(n, Vector3(0.16, 0.52, dep), Vector3(-w * 0.5 + 0.08, 0.48, 0), "fabric_green")
-			_box(n, Vector3(0.16, 0.52, dep), Vector3(w * 0.5 - 0.08, 0.48, 0), "fabric_green")
+					_leg(n, sx * (w * 0.5 - 0.09), sz * (dep * 0.5 - 0.09), 0.30, 0.042, "wood_dark")
+			_box(n, Vector3(w, 0.09, 0.05), Vector3(0, 0.34, dep * 0.5 - 0.05), "wood_dark")
+			_box(n, Vector3(w, 0.09, 0.05), Vector3(0, 0.34, -dep * 0.5 + 0.05), "wood_dark")
+			_box(n, Vector3(0.05, 0.09, dep), Vector3(-w * 0.5 + 0.05, 0.34, 0), "wood_dark")
+			_box(n, Vector3(0.05, 0.09, dep), Vector3(w * 0.5 - 0.05, 0.34, 0), "wood_dark")
+			_box(n, Vector3(w - 0.16, 0.04, dep - 0.12), Vector3(0, 0.30, 0), "wood_light")
+			_box(n, Vector3(w - 0.10, 0.16, dep - 0.08), Vector3(0, 0.40, 0), "mattress")
+			_box(n, Vector3(w - 0.06, 0.03, dep - 0.06), Vector3(0, 0.495, 0), "paper")
+			_box(n, Vector3(w - 0.06, 0.07, dep * 0.60), Vector3(0, 0.53, dep * 0.17), "fabric_green")
+			for i in 2:
+				_box(n, Vector3(0.10, 0.12, dep * 0.38), Vector3(-w * 0.5 + 0.17, 0.52, (i - 0.5) * dep * 0.42), "towel")
+			_box(n, Vector3(0.07, 0.52, dep), Vector3(-w * 0.5 + 0.05, 0.58, 0), "wood_dark")
+			_box(n, Vector3(0.07, 0.34, dep), Vector3(w * 0.5 - 0.05, 0.49, 0), "wood_dark")
+		1: # table: точёные ножки, царга по периметру
+			for sx in [-1.0, 1.0]:
+				for sz in [-1.0, 1.0]:
+					_leg(n, sx * (w * 0.5 - 0.10), sz * (dep * 0.5 - 0.10), 0.74, 0.038, "wood_dark")
+			_box(n, Vector3(w, 0.06, dep), Vector3(0, 0.77, 0), "wood_light")
+			_box(n, Vector3(w - 0.12, 0.10, 0.03), Vector3(0, 0.70, dep * 0.5 - 0.07), "wood_dark")
+			_box(n, Vector3(w - 0.12, 0.10, 0.03), Vector3(0, 0.70, -dep * 0.5 + 0.07), "wood_dark")
+			_box(n, Vector3(0.03, 0.10, dep - 0.12), Vector3(-w * 0.5 + 0.07, 0.70, 0), "wood_dark")
+			_box(n, Vector3(0.03, 0.10, dep - 0.12), Vector3(w * 0.5 - 0.07, 0.70, 0), "wood_dark")
+		2: # sofa: каркас, отдельные подушки сиденья и спинки
+			_box(n, Vector3(w, 0.28, dep), Vector3(0, 0.16, 0), "fabric_green")
+			_box(n, Vector3(w, 0.60, 0.18), Vector3(0, 0.62, dep * 0.5 - 0.09), "fabric_green")
+			_box(n, Vector3(0.18, 0.40, dep - 0.18), Vector3(-w * 0.5 + 0.09, 0.50, 0), "fabric_green")
+			_box(n, Vector3(0.18, 0.40, dep - 0.18), Vector3(w * 0.5 - 0.09, 0.50, 0), "fabric_green")
+			var seg_w := (w - 0.42) / 3.0
 			for i in 3:
-				_box(n, Vector3(w * 0.28, 0.12, dep * 0.62), Vector3((i - 1) * w * 0.29, 0.48, -dep * 0.10), "fabric_blue" if i == 1 else "fabric_green")
-		3: # crate / chest: ремни и замок на передней стороне
+				var cw := seg_w - 0.03
+				var cx := -w * 0.5 + 0.21 + seg_w * i + cw * 0.5
+				_box(n, Vector3(cw, 0.14, dep * 0.62), Vector3(cx, 0.37, -dep * 0.10), "fabric_green")
+				_box(n, Vector3(cw, 0.34, 0.12), Vector3(cx, 0.58, dep * 0.5 - 0.22), "fabric_blue" if i == 1 else "fabric_green")
+		3: # crate / chest: ремни, замок, планки по рёбрам
 			_box(n, Vector3(w, 0.52, dep), Vector3(0, 0.28, 0), "wood_dark")
 			_box(n, Vector3(w + 0.03, 0.08, dep + 0.03), Vector3(0, 0.58, 0), "wood_light")
+			for sx in [-1.0, 1.0]:
+				for sz in [-1.0, 1.0]:
+					_box(n, Vector3(0.06, 0.54, 0.06), Vector3(sx * (w * 0.5 - 0.03), 0.28, sz * (dep * 0.5 - 0.03)), "wood_light")
 			for i in 3:
 				_box(n, Vector3(w + 0.02, 0.035, 0.04), Vector3(0, 0.15 + i * 0.14, -(dep * 0.5 + 0.01)), "wood_light")
 			_box(n, Vector3(0.12, 0.10, 0.05), Vector3(0, 0.50, -(dep * 0.5 + 0.02)), "lock")
-		4: # desk / workbench: столешница, опоры, тумба с двумя ящиками
+		4: # desk / workbench: столешница, точёные опоры, тумба с ящиками
+			_plinth(n, w, dep, "wood_dark")
 			_box(n, Vector3(w, 0.10, dep), Vector3(0, 0.82, 0), "wood_light")
 			for sx in [-1.0, 1.0]:
 				for sz in [-1.0, 1.0]:
-					_box(n, Vector3(0.09, 0.77, 0.09), Vector3(sx * (w * 0.5 - 0.09), 0.385, sz * (dep * 0.5 - 0.09)), "wood_dark")
+					_leg(n, sx * (w * 0.5 - 0.09), sz * (dep * 0.5 - 0.09), 0.77, 0.040, "wood_dark")
 			_box(n, Vector3(w * 0.42, 0.58, dep * 0.84), Vector3(w * 0.24, 0.53, 0), "wood_dark")
 			_front_panel(n, d, w * 0.34, 0.18, 0.66, dep * 0.5 + 0.02, "wood_light")
 			_front_panel(n, d, w * 0.34, 0.18, 0.42, dep * 0.5 + 0.02, "wood_light")
-		5: # wardrobe: две дверцы и латунные ручки спереди
+		5: # wardrobe: карниз, цоколь, филёнчатые дверцы, ручки
 			_box(n, Vector3(w, 1.98, dep), Vector3(0, 0.99, 0), "wood_dark")
-			_box(n, Vector3(w + 0.04, 0.08, dep + 0.04), Vector3(0, 2.00, 0), "wood_light")
+			_molding(n, w + 0.06, 1.96, dep + 0.06, "wood_dark")
+			_plinth(n, w + 0.04, dep + 0.04, "wood_dark")
 			for i in 2:
-				_front_panel(n, d, w * 0.44, 1.72, 1.00, dep * 0.5 + 0.025, "wood_light")
-				var side := -1.0 if i == 0 else 1.0
-				_box(n, Vector3(0.035, 0.22, 0.035), Vector3(side * w * 0.08, 1.00, -(dep * 0.5 + 0.06)), "brass")
-		6: # dresser: три ящика с ручками спереди
+				var wside := -1.0 if i == 0 else 1.0
+				_door_panel(n, wside * w * 0.22, 1.00, w * 0.42, 1.62, -(dep * 0.5 + 0.025), "wood_light")
+				_box(n, Vector3(0.035, 0.22, 0.035), Vector3(wside * w * 0.08, 1.00, -(dep * 0.5 + 0.06)), "brass")
+		6: # dresser: карниз, три ящика с латунными ручками
 			_box(n, Vector3(w, 0.86, dep), Vector3(0, 0.45, 0), "wood_dark")
-			_box(n, Vector3(w + 0.04, 0.06, dep + 0.04), Vector3(0, 0.90, 0), "wood_light")
+			_molding(n, w + 0.04, 0.86, dep + 0.04, "wood_dark")
+			_plinth(n, w + 0.02, dep + 0.02, "wood_dark")
 			for i in 3:
 				_front_panel(n, d, w * 0.84, 0.20, 0.22 + i * 0.23, dep * 0.5 + 0.02, "wood_light")
 				_box(n, Vector3(0.12, 0.035, 0.035), Vector3(0, 0.22 + i * 0.23, -(dep * 0.5 + 0.05)), "brass")
-		7: # fridge: две двери и ручка
+		7: # fridge: две двери, скоба-ручка, зазор между дверями
 			_box(n, Vector3(w, 1.72, dep), Vector3(0, 0.88, 0), "white")
 			_front_panel(n, d, w * 0.90, 0.62, 1.40, dep * 0.5 + 0.02, "white")
 			_front_panel(n, d, w * 0.90, 0.98, 0.55, dep * 0.5 + 0.02, "white")
 			_box(n, Vector3(0.04, 0.42, 0.04), Vector3(w * 0.38, 1.20, -(dep * 0.5 + 0.05)), "metal")
-		8: # stove: конфорки, духовка, ручка духовки
+			_box(n, Vector3(0.04, 0.66, 0.04), Vector3(w * 0.38, 0.42, -(dep * 0.5 + 0.05)), "metal")
+		8: # stove: плита с конфорками и решётками, духовка с ручкой
 			_box(n, Vector3(w, 0.88, dep), Vector3(0, 0.46, 0), "white")
 			_box(n, Vector3(w, 0.05, dep), Vector3(0, 0.91, 0), "black")
 			for sx in [-1.0, 1.0]:
 				for sz in [-1.0, 1.0]:
 					_cyl(n, 0.085, 0.02, Vector3(sx * w * 0.24, 0.935, sz * dep * 0.24), "metal")
+					_box(n, Vector3(0.17, 0.015, 0.028), Vector3(sx * w * 0.24, 0.948, sz * dep * 0.24), "black")
+					_box(n, Vector3(0.028, 0.015, 0.17), Vector3(sx * w * 0.24, 0.948, sz * dep * 0.24), "black")
 			_front_panel(n, d, w * 0.78, 0.42, 0.42, dep * 0.5 + 0.02, "black")
 			_front_panel(n, d, w * 0.70, 0.05, 0.72, dep * 0.5 + 0.03, "metal")
-		9: # shelf: задник +з, полки и книги
+		9: # shelf: задник +з, полки, книги разных цветов и высот
 			_box(n, Vector3(w, 1.80, 0.06), Vector3(0, 0.92, dep * 0.5 - 0.03), "wood_dark")
 			_box(n, Vector3(0.06, 1.80, dep), Vector3(-w * 0.5 + 0.03, 0.92, 0), "wood_dark")
 			_box(n, Vector3(0.06, 1.80, dep), Vector3(w * 0.5 - 0.03, 0.92, 0), "wood_dark")
@@ -842,59 +911,69 @@ func _build_furn(n: Node3D, d: LevelData.Deco) -> void:
 						var bh := 0.22 + fmod(float(b * 7 + i * 3), 0.08)
 						var colors := ["fabric_red", "fabric_green", "fabric_blue", "paper", "red"]
 						_box(n, Vector3(bw, bh, dep * 0.62), Vector3(-w * 0.36 + b * w * 0.16, 0.27 + i * 0.36 + bh * 0.5, 0), colors[(b + i) % colors.size()])
-		10: # TV: тумба, корпус, экран на передней стороне
+		10: # CRT TV: тумба, ступенчатый корпус, выпуклый экран, ручки
 			_box(n, Vector3(w, 0.42, dep), Vector3(0, 0.24, 0), "wood_dark")
-			_box(n, Vector3(w * 0.82, 0.58, dep * 0.55), Vector3(0, 0.78, 0), "black")
-			_front_panel(n, d, w * 0.70, 0.44, 0.80, dep * 0.28 + 0.02, "screen")
-			_box(n, Vector3(0.04, 0.26, 0.04), Vector3(w * 0.32, 0.40, 0), "metal")
-		11: # chair: спинка сзади
+			_box(n, Vector3(w * 0.62, 0.40, dep * 0.34), Vector3(0, 0.78, dep * 0.20), "black")
+			_box(n, Vector3(w * 0.78, 0.52, dep * 0.30), Vector3(0, 0.78, 0), "black")
+			_box(n, Vector3(w * 0.82, 0.56, dep * 0.22), Vector3(0, 0.78, -dep * 0.14), "black")
+			_front_panel(n, d, w * 0.64, 0.42, 0.78, dep * 0.26, "screen")
+			for i in 3:
+				_cyl(n, 0.018, 0.03, Vector3(w * 0.28 - i * 0.06, 0.98, -(dep * 0.14 + 0.02)), "brass", PI * 0.5, 0)
+		11: # chair: точёные ножки, спинка сзади
 			_box(n, Vector3(w, 0.07, dep), Vector3(0, 0.46, 0), "wood_light")
 			_box(n, Vector3(w, 0.58, 0.06), Vector3(0, 0.75, dep * 0.5 - 0.04), "wood_dark")
 			for sx in [-1.0, 1.0]:
 				for sz in [-1.0, 1.0]:
-					_box(n, Vector3(0.055, 0.45, 0.055), Vector3(sx * (w * 0.5 - 0.06), 0.225, sz * (dep * 0.5 - 0.06)), "wood_dark")
-		12: # nightstand: ящик, ручка, лампа сверху
+					_leg(n, sx * (w * 0.5 - 0.06), sz * (dep * 0.5 - 0.06), 0.45, 0.026, "wood_dark")
+		12: # nightstand: ящик, ручка, настольная лампа (база/стержень/абажур)
 			_box(n, Vector3(w, 0.55, dep), Vector3(0, 0.28, 0), "wood_dark")
 			_front_panel(n, d, w * 0.78, 0.18, 0.32, dep * 0.5 + 0.02, "wood_light")
 			_box(n, Vector3(0.10, 0.035, 0.035), Vector3(0, 0.32, -(dep * 0.5 + 0.05)), "brass")
-			_box(n, Vector3(0.16, 0.10, 0.16), Vector3(0, 0.62, 0), "lamp")
-		13: # hanging cabinet: две дверцы, ручки спереди
+			_cyl(n, 0.09, 0.03, Vector3(0, 0.595, 0), "wood_dark")
+			_cyl(n, 0.022, 0.16, Vector3(0, 0.69, 0), "brass")
+			_cyl(n, 0.11, 0.14, Vector3(0, 0.84, 0), "lamp")
+		13: # hanging cabinet: корпус, филёнчатые дверцы, ручки
 			_box(n, Vector3(w, 0.72, dep), Vector3(0, 1.55, 0), "wood_dark")
-			_front_panel(n, d, w * 0.44, 0.60, 1.55, dep * 0.5 + 0.025, "wood_light")
-			_front_panel(n, d, w * 0.44, 0.60, 1.55, dep * 0.5 + 0.028, "wood_light")
-			_box(n, Vector3(0.04, 0.20, 0.04), Vector3(-w * 0.08, 1.55, -(dep * 0.5 + 0.06)), "brass")
-			_box(n, Vector3(0.04, 0.20, 0.04), Vector3(w * 0.08, 1.55, -(dep * 0.5 + 0.06)), "brass")
-		14: # pot (стоит на плите)
+			for i in 2:
+				var hside := -1.0 if i == 0 else 1.0
+				_door_panel(n, hside * w * 0.22, 1.55, w * 0.42, 0.58, -(dep * 0.5 + 0.025), "wood_light")
+				_box(n, Vector3(0.04, 0.20, 0.04), Vector3(hside * w * 0.08, 1.55, -(dep * 0.5 + 0.06)), "brass")
+		14: # pot: корпус, ручки, крышка с кнопкой (стоит на плите)
 			_cyl(n, minf(w, dep) * 0.48, 0.26, Vector3(0, 1.04, 0), "metal")
 			_box(n, Vector3(0.03, 0.03, 0.16), Vector3(-w * 0.48, 1.10, 0), "metal")
 			_box(n, Vector3(0.03, 0.03, 0.16), Vector3(w * 0.48, 1.10, 0), "metal")
+			_cyl(n, minf(w, dep) * 0.44, 0.03, Vector3(0, 1.185, 0), "metal")
+			_cyl(n, 0.025, 0.05, Vector3(0, 1.225, 0), "black")
 			_cyl(n, 0.06, 0.30, Vector3(0.12, 1.32, 0), "black", 0, 0.6)
-		15: # coat rack
+		15: # coat rack: база, стойка, 4 крюка, навершие
 			_cyl(n, 0.22, 0.05, Vector3(0, 0.025, 0), "wood_dark")
 			_cyl(n, 0.045, 1.75, Vector3(0, 0.88, 0), "wood_dark")
+			_cyl(n, 0.05, 0.06, Vector3(0, 1.785, 0), "wood_dark")
 			for i in 4:
-				var a := i * PI * 0.5
-				_box(n, Vector3(0.03, 0.03, 0.34), Vector3(cos(a) * 0.16, 1.68, sin(a) * 0.16), "brass", a)
-		16: # shoes
+				var ra := i * PI * 0.5
+				_box(n, Vector3(0.03, 0.03, 0.34), Vector3(cos(ra) * 0.16, 1.68, sin(ra) * 0.16), "brass", ra)
+		16: # shoes: две пары, носки чуть врозь
 			for i in 4:
-				_box(n, Vector3(0.20, 0.10, 0.34), Vector3(-w * 0.4 + (i % 2) * w * 0.55, 0.06, -dep * 0.15 + (i / 2) * dep * 0.45), "black")
-		17, 18: # floor lamp
+				var shoe_yaw := -0.10 if i % 2 == 0 else 0.10
+				_box(n, Vector3(0.12, 0.10, 0.32), Vector3(-w * 0.4 + (i % 2) * w * 0.55, 0.06, -dep * 0.15 + (i / 2) * dep * 0.45), "black", Vector3(0, shoe_yaw, 0))
+		17, 18: # floor lamp: база, точёная стойка, абажур, свет
 			_cyl(n, 0.24, 0.05, Vector3(0, 0.03, 0), "metal")
 			_cyl(n, 0.035, 1.55, Vector3(0, 0.78, 0), "metal")
 			_cyl(n, 0.28, 0.32, Vector3(0, 1.62, 0), "lamp")
-			var light := OmniLight3D.new()
-			light.position = Vector3(0, 1.55, 0)
-			light.light_color = Color(1.0, 0.72, 0.38)
-			light.light_energy = 0.9
-			light.omni_range = 4.5
-			light.shadow_enabled = false
-			n.add_child(light)
-		19: # fireplace: каменный портал, дымоход, угли, тёплый свет
+			var fl := OmniLight3D.new()
+			fl.position = Vector3(0, 1.55, 0)
+			fl.light_color = Color(1.0, 0.72, 0.38)
+			fl.light_energy = 0.9
+			fl.omni_range = 4.5
+			fl.shadow_enabled = false
+			n.add_child(fl)
+		19: # fireplace: портал, арка, подина, мантель, угли, свет
 			_box(n, Vector3(w, 1.42, dep), Vector3(0, 0.71, 0), "brick")
-			_box(n, Vector3(w + 0.06, 0.10, dep + 0.06), Vector3(0, 1.47, 0), "wood_dark")
+			_molding(n, w + 0.06, 1.47, dep + 0.06, "wood_dark")
 			_box(n, Vector3(w * 0.62, WALL_H - 1.52, dep * 0.62), Vector3(0, 1.52 + (WALL_H - 1.52) * 0.5, 0), "brick")
 			_front_panel(n, d, w * 0.62, 0.80, 0.44, dep * 0.5 + 0.01, "hole")
-			_front_panel(n, d, w * 0.66, 0.06, 0.10, dep * 0.5 + 0.02, "brick")
+			_cyl(n, w * 0.31, 0.05, Vector3(0, 0.85, -(dep * 0.5 + 0.015)), "brick", PI * 0.5, 0)
+			_box(n, Vector3(w + 0.10, 0.03, 0.30), Vector3(0, 0.015, -(dep * 0.5 + 0.14)), "brick")
 			var embers := _front_panel(n, d, w * 0.46, 0.05, 0.13, dep * 0.5 - 0.10, "ember")
 			embers.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			if DETAIL_FULL:
@@ -908,18 +987,21 @@ func _build_furn(n: Node3D, d: LevelData.Deco) -> void:
 			for i in 5:
 				var fa := float(i) * 1.3
 				_box(n, Vector3(0.10, 0.07, 0.10), Vector3(cos(fa) * w * 0.14, 0.16 + fmod(fa, 0.05), -sin(fa) * dep * 0.14), "charcoal", fa)
-		21: # bathtub: купель, смеситель у задней стенки
+		21: # bathtub: купель с бортами, латунные лапки, смеситель
 			_box(n, Vector3(w, 0.55, dep), Vector3(0, 0.30, 0), "white")
 			_box(n, Vector3(w - 0.14, 0.10, dep - 0.14), Vector3(0, 0.50, 0), "hole")
 			_box(n, Vector3(w + 0.04, 0.05, dep + 0.04), Vector3(0, 0.565, 0), "white")
 			_box(n, Vector3(w * 0.5, 0.05, dep * 0.62), Vector3(0, 0.595, 0), "hole")
 			for sx in [-1.0, 1.0]:
 				for sz in [-1.0, 1.0]:
-					_box(n, Vector3(0.08, 0.05, 0.08), Vector3(sx * (w * 0.5 - 0.08), 0.025, sz * (dep * 0.5 - 0.08)), "brass")
+					_cyl(n, 0.045, 0.05, Vector3(sx * (w * 0.5 - 0.08), 0.025, sz * (dep * 0.5 - 0.08)), "brass")
+					_cyl(n, 0.020, 0.05, Vector3(sx * (w * 0.5 - 0.08), 0.075, sz * (dep * 0.5 - 0.08)), "brass")
 			_cyl(n, 0.025, 0.26, Vector3(-(w * 0.5 - 0.10), 0.68, dep * 0.5 - 0.10), "brass")
-		22: # toilet: бачок сзади, чаша и сиденье к передней стороне
+			_box(n, Vector3(0.025, 0.025, 0.16), Vector3(-(w * 0.5 - 0.10), 0.80, dep * 0.5 - 0.18), "brass")
+		22: # toilet: бачок с кнопкой, чаша и сиденье к передней стороне
 			var tw := w * 0.9
 			_box(n, Vector3(tw, 0.42, 0.22), Vector3(0, 0.62, dep * 0.5 - 0.12), "white")
+			_box(n, Vector3(0.10, 0.02, 0.06), Vector3(0, 0.845, dep * 0.5 - 0.12), "metal")
 			_box(n, Vector3(tw, 0.30, dep * 0.36), Vector3(0, 0.15, 0), "white")
 			_cyl(n, minf(w, dep) * 0.42, 0.07, Vector3(0, 0.42, -dep * 0.10), "white")
 			_cyl(n, minf(w, dep) * 0.30, 0.02, Vector3(0, 0.46, -dep * 0.10), "hole")
@@ -928,7 +1010,6 @@ func _build_furn(n: Node3D, d: LevelData.Deco) -> void:
 			_box(n, Vector3(w + 0.04, 0.06, dep + 0.04), Vector3(0, 0.915, 0), "tile")
 			_front_panel(n, d, w * 0.42, 0.66, 0.44, dep * 0.5 + 0.02, "wood_light")
 			_front_panel(n, d, w * 0.42, 0.66, 0.44, dep * 0.5 + 0.024, "wood_light")
-			# чаша мойки (врезка слева) и смеситель сзади
 			_box(n, Vector3(w * 0.38, 0.05, dep * 0.55), Vector3(-w * 0.22, 0.925, 0), "metal")
 			_box(n, Vector3(w * 0.30, 0.03, dep * 0.42), Vector3(-w * 0.22, 0.945, 0), "hole")
 			_cyl(n, 0.022, 0.26, Vector3(-w * 0.22, 1.05, dep * 0.5 - 0.10), "brass")
@@ -946,19 +1027,20 @@ func _build_furn(n: Node3D, d: LevelData.Deco) -> void:
 				for sz in [-1.0, 1.0]:
 					_box(n, Vector3(0.06, 0.42, 0.06), Vector3(sx * (w * 0.5 - 0.08), 0.21, sz * (dep * 0.5 - 0.08)), "wood_dark")
 			_box(n, Vector3(w * 0.30, 0.03, dep * 0.45), Vector3(w * 0.18, 0.50, 0), "paper")
-		27: # washing machine: корпус, люк-кольцо, панель управления
+		27: # washing machine: корпус, люк-кольцо, панель, вентили
 			_box(n, Vector3(w, 0.84, dep), Vector3(0, 0.44, 0), "white")
 			_box(n, Vector3(w * 0.92, 0.10, dep * 0.30), Vector3(0, 0.80, -dep * 0.28), "black")
 			_cyl(n, minf(w, dep) * 0.30, 0.05, Vector3(0, 0.40, -(dep * 0.5 + 0.01)), "glass", PI * 0.5, 0)
 			_cyl(n, minf(w, dep) * 0.30, 0.02, Vector3(0, 0.40, -(dep * 0.5 - 0.01)), "hole", PI * 0.5, 0)
 			for i in 2:
 				_cyl(n, 0.025, 0.03, Vector3(-w * 0.2 + i * w * 0.24, 0.80, -(dep * 0.5 + 0.01)), "brass", PI * 0.5, 0)
-		28: # boiler: бак, труба к потолку, люк обслуживания
+		28: # boiler: бак, труба к потолку, два патрубка, люк
 			_cyl(n, minf(w, dep) * 0.80, 1.50, Vector3(0, 0.78, 0), "metal")
 			_cyl(n, 0.045, 1.00, Vector3(0, 1.95, 0), "metal")
 			_front_panel(n, d, w * 0.5, 0.30, 0.45, dep * 0.5 + 0.02, "black")
 			_cyl(n, 0.014, 0.10, Vector3(w * 0.3, 1.35, 0), "brass", 0, PI * 0.5)
-		29: # plant: горшок, ствол, листва
+			_cyl(n, 0.014, 0.10, Vector3(-w * 0.3, 1.15, 0), "brass", 0, PI * 0.5)
+		29: # plant: поддон, горшок, ствол, две сферы листвы
 			_cyl(n, minf(w, dep) * 0.55, 0.05, Vector3(0, 0.025, 0), "wood_dark")
 			_cyl(n, minf(w, dep) * 0.62, 0.26, Vector3(0, 0.16, 0), "brick")
 			_cyl(n, 0.030, 0.42, Vector3(0, 0.46, 0), "wood_dark")
@@ -979,6 +1061,37 @@ func _build_furn(n: Node3D, d: LevelData.Deco) -> void:
 			lm2.position = Vector3(w * 0.18, 1.00, -dep * 0.10)
 			lm2.set_meta("mat", "fabric_green")
 			n.add_child(lm2)
+		30: # curtain: карниз и полотна — у грани тайла, примыкающей к
+			# стене/окну (локальный +z = сторона стены при любом rot)
+			_cyl(n, 0.016, w + 0.16, Vector3(0, 2.28, 0.44), "brass", 0, PI * 0.5)
+			for side in [-1.0, 1.0]:
+				for seg in 3:
+					var segx: float = side * (w * 0.5 - 0.10 - seg * w * 0.11)
+					var shade := "fabric_red" if seg % 2 == 0 else "towel"
+					_box(n, Vector3(w * 0.13, 2.18, 0.035), Vector3(segx, 1.17, 0.43), shade, Vector3(0, side * seg * 0.10, 0))
+			_box(n, Vector3(0.06, 0.04, 0.05), Vector3(-w * 0.42, 1.30, 0.43), "brass")
+			_box(n, Vector3(0.06, 0.04, 0.05), Vector3(w * 0.42, 1.30, 0.43), "brass")
+		31: # picture: рама у стены (локальный +z), полотно лицом в комнату
+			_box(n, Vector3(w, 0.62, 0.055), Vector3(0, 1.52, 0.45), "wood_dark")
+			_box(n, Vector3(w - 0.09, 0.53, 0.02), Vector3(0, 1.52, 0.415), "paper")
+			var canvas := MeshInstance3D.new()
+			var qm := PlaneMesh.new()
+			qm.size = Vector2(w - 0.17, 0.45)
+			canvas.mesh = qm
+			canvas.position = Vector3(0, 1.52, 0.412)
+			canvas.rotation = Vector3(PI * 0.5, PI, 0)
+			canvas.set_meta("mat", "painting")
+			n.add_child(canvas)
+		32: # stain: тёмное пятно-декаль на полу (следы времени)
+			var sm2 := MeshInstance3D.new()
+			var sq := PlaneMesh.new()
+			sq.size = Vector2(maxf(w, 0.5), maxf(dep, 0.5))
+			sm2.mesh = sq
+			sm2.position = Vector3(0, 0.022, 0)
+			sm2.rotation = Vector3(-PI * 0.5, 0, fmod(float(d.x * 13.0), 2.4))
+			sm2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sm2.set_meta("mat", "stain")
+			n.add_child(sm2)
 
 
 func _build_car(n: Node3D, _d: LevelData.Deco) -> void:
@@ -1088,11 +1201,77 @@ func _build_lamps(lv: LevelData, root: Node3D) -> void:
 			var light := OmniLight3D.new()
 			light.position = Vector3(p.x, p.y - 0.08, p.z)
 			light.light_color = Color(1.0, 0.74, 0.42)
-			light.light_energy = 2.0
-			light.omni_range = 8.0
+			light.light_energy = 2.4
+			light.omni_range = 8.5
 			light.omni_attenuation = 1.15
 			light.shadow_enabled = false
 			light.shadow_bias = 0.04
 			light.set_meta("flicker", flicker)
 			root.add_child(light)
 
+# --- АРХИТЕКТУРНЫЙ ДРЕССИНГ ЭТАЖЕЙ (аудит C4): конструктивные детали,
+# которые делают чердак/подвал/гараж «настоящими» помещениями ---
+func _build_dressing(lv: LevelData, root: Node3D) -> void:
+	match lv.id:
+		1: # чердак: стропила под потолком, стойки с раскосами, висящая лампа
+			for i in 5:
+				var rx := 3.0 + i * 4.2
+				if rx > lv.w - 2.0:
+					continue
+				_box(root, Vector3(0.16, 0.20, lv.h - 2.0), Vector3(rx, WALL_H - 0.14, lv.h * 0.5), "beam")
+			for i in 3:
+				var px := 4.5 + i * 7.0
+				var pz := 3.5 + i * 5.5
+				if px > lv.w - 2.0 or pz > lv.h - 2.0:
+					continue
+				_box(root, Vector3(0.14, WALL_H, 0.14), Vector3(px, WALL_H * 0.5, pz), "beam")
+				_box(root, Vector3(0.10, 0.10, 1.30), Vector3(px, WALL_H - 0.75, pz + 0.6), "beam", 0.6)
+				_box(root, Vector3(0.10, 0.10, 1.30), Vector3(px, WALL_H - 0.75, pz - 0.6), "beam", -0.6)
+			_cyl(root, 0.012, 0.7, Vector3(10.0, WALL_H - 0.35, 12.5), "black")
+			_cyl(root, 0.05, 0.10, Vector3(10.0, WALL_H - 0.72, 12.5), "lamp")
+		3: # паучий подвал: трубы под потолком, кирпичные столбы, трап
+			for i in 3:
+				_cyl(root, 0.055, lv.w - 2.0, Vector3(lv.w * 0.5, 2.35 - i * 0.12, 2.5 + i * 5.0), "metal", 0, PI * 0.5)
+			_cyl(root, 0.05, 1.6, Vector3(2.5, 2.05, 12.5), "metal")
+			for i in 2:
+				var cx2 := 5.0 + i * 9.0
+				var cz2 := 9.0 + i * 3.0
+				if cx2 < lv.w - 1.0 and cz2 < lv.h - 1.0:
+					_cyl(root, 0.16, WALL_H, Vector3(cx2, WALL_H * 0.5, cz2), "brick")
+			_box(root, Vector3(0.55, 0.02, 0.55), Vector3(16.5, 0.012, 9.5), "black")
+			for i in 5:
+				_box(root, Vector3(0.02, 0.02, 0.55), Vector3(16.28 + i * 0.11, 0.022, 9.5), "metal")
+		2: # гараж: стенд с инструментом, полка с банками, стопка шин
+			_box(root, Vector3(0.04, 1.10, 2.20), Vector3(0.55, 1.55, 8.0), "panel")
+			for i in 5:
+				_box(root, Vector3(0.05, 0.22, 0.05), Vector3(0.60, 1.75, 7.2 + i * 0.38), "metal")
+				_box(root, Vector3(0.06, 0.16, 0.12), Vector3(0.62, 1.25, 7.1 + i * 0.42), "metal")
+			_box(root, Vector3(1.60, 0.04, 0.42), Vector3(3.4, 1.62, 12.6), "wood_dark")
+			for i in 3:
+				_cyl(root, 0.10, 0.18, Vector3(2.9 + i * 0.30, 1.73, 12.6), "glass")
+			for i in 4:
+				_cyl(root, 0.34, 0.20, Vector3(5.5, 0.12 + i * 0.19, 3.2), "black")
+
+
+# --- НАЛИЧНИКИ ДВЕРНЫХ ПРОЁМОВ (аудит C5): тонкие планки по лицам стены
+# вокруг проёма; не пересекаются с полотном (оно качается внутри шахты) ---
+func _build_door_casings(lv: LevelData, root: Node3D) -> void:
+	var ch := 2.20
+	for y in lv.h:
+		for x in lv.w:
+			var t := lv.get_tile(x, y)
+			if t != LevelData.DOOR and t != LevelData.FRONT:
+				continue
+			var axis := _door_axis(lv, x, y)
+			if axis == "x":
+				# стена идёт вдоль x: лица в плоскостях z=y и z=y+1
+				for zf in [y + 0.045, y + 0.955]:
+					_box(root, Vector3(1.14, 0.09, 0.02), Vector3(x + 0.5, 2.14, zf), "wood_light")
+					_box(root, Vector3(0.055, ch, 0.02), Vector3(x + 0.035, ch * 0.5, zf), "wood_light")
+					_box(root, Vector3(0.055, ch, 0.02), Vector3(x + 0.965, ch * 0.5, zf), "wood_light")
+			else:
+				# стена идёт вдоль z: лица в плоскостях x=x и x=x+1
+				for xf in [x + 0.045, x + 0.955]:
+					_box(root, Vector3(0.02, 0.09, 1.14), Vector3(xf, 2.14, y + 0.5), "wood_light")
+					_box(root, Vector3(0.02, ch, 0.055), Vector3(xf, ch * 0.5, y + 0.035), "wood_light")
+					_box(root, Vector3(0.02, ch, 0.055), Vector3(xf, ch * 0.5, y + 0.965), "wood_light")

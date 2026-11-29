@@ -384,6 +384,17 @@ def main():
             check((tx, ty) != sp, f"[{lv.name}] '{dec['name']}' не на спавне")
             check(lv.tile(tx, ty) != HOLE, f"[{lv.name}] '{dec['name']}' не на люке")
 
+    # --- окна не замурованы (регрессия: у зала/чердака/гаража окна были
+    # во внешнем слое стены, изнутри их не было видно) ---
+    for lv in levels:
+        for y in range(lv.h):
+            for x in range(lv.w):
+                if lv.tile(x, y) != WINDOW:
+                    continue
+                vis = any(not lv.tile(x + dx, y + dy) in (WP, PANEL, BRICK, ATTIC, BEAM, PORTRAIT, TILEW)
+                          for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                check(vis, f"[{lv.name}] окно ({x},{y}) видно изнутри")
+
     # --- мебель не запирает комнаты: BFS с учётом ai_blocked ---
     for lv in levels:
         blk = lv.ai_blocked()

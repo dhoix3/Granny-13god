@@ -128,10 +128,38 @@ func _cyl_mesh(r_top: float, r_bot: float, h: float, seg: int = 14) -> CylinderM
 
 # Предмет не держат руки — он парит перед камерой чуть правее центра,
 # слегка покачивается и вращается при осмотре (X).
+# Индивидуальная поза каждого предмета в руках: локальный сдвиг/поворот
+# модели и смещение корня у камеры (аудит C2: раньше одна общая
+# трансформация — предметы залезали в камеру и выглядели одинаково).
+const HOLD_ROOT_DEFAULT := Vector3(0.235, -0.155, -0.565)
+const HOLD_POSE := {
+	1: {"r": Vector3(0.26, 0.0, 0.6), "s": 1.15},                     # ключ наклонён
+	2: {"r": Vector3(0.0, 0.0, 0.9), "p": Vector3(-0.02, -0.02, 0.02)},  # монтировка поперёк
+	3: {"r": Vector3(-1.05, 0.0, 0.17), "p": Vector3(0.0, 0.02, 0.03), "s": 1.3},   # записка к лицу
+	13: {"r": Vector3(-1.0, 0.05, -0.1), "p": Vector3(0.0, 0.02, 0.03), "s": 1.3},
+	14: {"r": Vector3(-0.85, 0.0, 0.12), "p": Vector3(0.0, 0.02, 0.03), "s": 1.35}, # фото
+	4: {"r": Vector3(0.0, 0.0, 0.0)},                                 # молоко — вертикально
+	5: {"r": Vector3(0.0, 0.0, 0.0), "s": 1.5},
+	6: {"r": Vector3(0.0, 0.0, 0.0), "s": 1.4},
+	7: {"r": Vector3(0.0, 0.0, 0.0), "p": Vector3(0.0, -0.02, 0.0)},  # бутылка
+	8: {"r": Vector3(0.0, -0.10, 0.0), "p": Vector3(0.0, 0.0, 0.02)}, # арбалет (цельная посадка)
+	9: {"r": Vector3(0.0, 0.0, 0.2)},
+	11: {"r": Vector3(0.26, 0.0, 0.6), "s": 1.2},                     # ключ машины
+	12: {"s": 1.35},                                                  # аккумулятор
+	15: {"r": Vector3(0.17, 0.0, -0.26), "s": 1.4},                   # мишка
+}
+const HOLD_ROOT := {
+	12: Vector3(0.10, -0.215, -0.50),   # аккумулятор — двумя руками ниже центра
+	15: Vector3(0.06, -0.165, -0.52),   # мишка — по центру
+	3: Vector3(0.16, -0.135, -0.46),    # записка — ближе к лицу
+	13: Vector3(0.16, -0.135, -0.46),
+	14: Vector3(0.15, -0.13, -0.44),
+	8: Vector3(0.19, -0.16, -0.55),     # арбалет — ближе к линии огня
+}
+
 func _build_item_float() -> void:
 	item_root = Node3D.new()
 	item_root.name = "ItemFloat"
-	item_root.position = Vector3(0.235, -0.155, -0.565)
 	camera.add_child(item_root)
 	_build_item_models(item_root)
 	item_root.visible = false
@@ -303,6 +331,13 @@ func _build_item_models(slot: Node3D, reg: Dictionary = {}, for_player := true) 
 	slot.add_child(ted)
 	reg[15] = ted
 
+	# индивидуальная поза переносимого предмета (силуэт/пивот каждой модели)
+	for nid in reg:
+		var node := reg[nid] as Node3D
+		var pose: Dictionary = HOLD_POSE.get(int(nid), {})
+		node.position = pose.get("p", Vector3.ZERO)
+		node.rotation = pose.get("r", Vector3.ZERO)
+		node.scale = Vector3.ONE * float(pose.get("s", 1.0))
 	# до первого set_held ни одна модель не видна (пустые руки = ничего)
 	for nid in reg:
 		(reg[nid] as Node3D).visible = false
@@ -318,6 +353,8 @@ func spawn_item_model(id: int, parent: Node3D) -> Node3D:
 		tmp.queue_free()
 		return null
 	tmp.remove_child(src)
+	# на полу предмет лежит в собственной позе, а не в позе рук
+	src.transform = Transform3D.IDENTITY
 	parent.add_child(src)
 	src.visible = true
 	tmp.queue_free()
@@ -413,10 +450,11 @@ func _process(_dt: float) -> void:
 	item_root.rotation.y = inspect_rot + sway * 0.6
 	item_root.rotation.x = -0.08 + inspect_lean * 0.4
 	item_root.rotation.z = sway * 1.8 + throw_k * 0.5
+	var hr: Vector3 = HOLD_ROOT.get(held_id, HOLD_ROOT_DEFAULT)
 	item_root.position = Vector3(
-		0.235 + sway * 1.6 - inspect_lean * 0.19 + aim * 0.10,
-		-0.155 + bob_y + idle - push * 0.03 - ak * 0.14 + inspect_lean * 0.10,
-		-0.565 + inspect_zoom - ak * 0.10 - push * 0.03 + aim * 0.16)
+		hr.x + sway * 1.6 - inspect_lean * 0.19 + aim * 0.10,
+		hr.y + bob_y + idle - push * 0.03 - ak * 0.14 + inspect_lean * 0.10,
+		hr.z + inspect_zoom - ak * 0.10 - push * 0.03 + aim * 0.16)
 	if held_id == 8 and _cb_root != null:
 		# перезарядка: замок едет назад, тетива натягивается, болт кладётся
 		var draw_k := _cb_draw

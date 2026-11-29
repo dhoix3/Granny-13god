@@ -67,12 +67,39 @@ def level_image(lv, plan):
 
     # мебель (контур), укрытия (кружок), контейнеры
     for d in lv.dec:
+        kind = int(d.get("kind", -1))
+        cx, cy = d["x"] * S, d["y"] * S
+        # настенные деки и пятна — свои маркеры (аудит C7)
+        if kind == 30:  # штора: полоса ткани у стены
+            edge = {0: (cy + 0.5 * S - 6, cy + 0.5 * S - 1),
+                    2: (cy - 0.5 * S + 1, cy - 0.5 * S + 6)}.get(int(d.get("rot", 0)))
+            if edge:
+                dr.rectangle([cx - 0.62 * S, edge[0], cx + 0.62 * S, edge[1]], fill=(140, 60, 66))
+            else:
+                ex = (cx - 0.5 * S + 1, cx - 0.5 * S + 6) if int(d.get("rot", 0)) == 3 \
+                    else (cx + 0.5 * S - 6, cx + 0.5 * S - 1)
+                dr.rectangle([ex[0], cy - 0.62 * S, ex[1], cy + 0.62 * S], fill=(140, 60, 66))
+            continue
+        if kind == 31:  # картина: золотистый прямоугольник у стены
+            rot = int(d.get("rot", 0))
+            if rot in (0, 2):
+                yy = cy - 0.5 * S + 1 if rot == 2 else cy + 0.5 * S - 8
+                dr.rectangle([cx - 0.5 * S + 5, yy, cx + 0.5 * S - 5, yy + 7],
+                             outline=(200, 170, 90), width=2)
+            else:
+                xx = cx - 0.5 * S + 1 if rot == 3 else cx + 0.5 * S - 8
+                dr.rectangle([xx, cy - 0.5 * S + 5, xx + 7, cy + 0.5 * S - 5],
+                             outline=(200, 170, 90), width=2)
+            continue
+        if kind == 32:  # пятно: тёмный эллипс на полу
+            dr.ellipse([cx - 0.45 * S, cy - 0.35 * S, cx + 0.45 * S, cy + 0.35 * S],
+                       fill=(30, 25, 22))
+            continue
         rx = d.get("rx") or 0.5
         ry = d.get("ry") or 0.5
         # нечётный rot (1/3): мебель развёрнута — оси меняются местами
         if int(d.get("rot", 0)) % 2 == 1:
             rx, ry = ry, rx
-        cx, cy = d["x"] * S, d["y"] * S
         if d.get("solid", True):
             dr.rectangle([cx - rx * S, cy - ry * S, cx + rx * S, cy + ry * S],
                          outline=(120, 120, 140), width=2)
@@ -148,6 +175,7 @@ def level_image(lv, plan):
         ("стена/окно", (86, 82, 88)), ("дверь", (150, 104, 60)), ("входная", (212, 168, 64)),
         ("шахта лестницы", (64, 200, 210)), ("предмет", (190, 150, 30)), ("капкан", (220, 60, 50)),
         ("спавн игрока", (60, 200, 90)), ("старт Гренни", (200, 60, 160)),
+        ("штора", (140, 60, 66)), ("картина", (200, 170, 90)), ("пятно", (30, 25, 22)),
     ]
     dr.text((lx, 16), lv.name, fill=(240, 230, 210), font=font)
     yy = 44

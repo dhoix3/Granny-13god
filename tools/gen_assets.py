@@ -292,6 +292,46 @@ def gen_textures() -> None:
     pa = np.where(lines_, pa * 0.92, pa)
     save("paper", to_rgb(pa, pa * 0.94, pa * 0.76))
 
+    # ПЯТНА (decal на пол/стены): радиальное тёмное пятно с рваным краем,
+    # альфа по кайме — следы времени и быта (аудит C3)
+    S2 = 128
+    yy, xx = np.mgrid[0:S2, 0:S2].astype(np.float32)
+    cx, cy = S2 * 0.5, S2 * 0.5
+    ang = np.arctan2(yy - cy, xx - cx)
+    rad = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2) / (S2 * 0.5)
+    wob = 0.18 * np.sin(ang * 5.0 + 1.3) + 0.10 * np.sin(ang * 11.0 + 0.4)
+    edge = np.clip(1.0 - (rad - 0.62 - wob) / 0.30, 0.0, 1.0)
+    core = np.clip(1.0 - rad / 0.85, 0.0, 1.0)
+    alpha = np.clip(edge * 0.75 + core * 0.5, 0.0, 0.9)
+    alpha[(rad > 1.02)] = 0.0
+    sm = fbm(S2, 77, 12, 3).astype(np.float32)
+    alpha = np.clip(alpha * (0.75 + 0.5 * sm), 0.0, 1.0)
+    tone = 0.16 + 0.10 * (1.0 - core)
+    rgb = np.dstack([tone * 1.0, tone * 0.9, tone * 0.8]) * 255.0
+    im = np.dstack([rgb, alpha * 255.0]).astype(np.uint8)
+    Image.fromarray(im, "RGBA").save(os.path.join(TEX, "stain.png"))
+
+    # ПОЛОТНО КАРТИНЫ: приглушённый выцветший пейзаж (аудит C3/C6)
+    S3 = 128
+    base = fbm(S3, 51, 6, 4).astype(np.float32)
+    horizon = S3 * 0.52
+    yy3 = np.mgrid[0:S3, 0:S3][0].astype(np.float32)
+    sky_c = np.clip(0.55 + 0.4 * base, 0.3, 0.95)
+    land_c = np.clip(0.30 + 0.35 * base, 0.15, 0.7)
+    lnd = (yy3 > horizon).astype(np.float32)
+    rr3 = np.clip(0.52 * sky_c + 0.30 * lnd, 0.0, 1.0)
+    gg3 = np.clip(0.55 * sky_c + 0.38 * lnd, 0.0, 1.0)
+    bb3 = np.clip(0.62 * sky_c + 0.26 * lnd, 0.0, 1.0)
+    # выцветание и трещины
+    fade = 0.80 + 0.20 * fbm(S3, 91, 10, 3)
+    rr3, gg3, bb3 = rr3 * fade, gg3 * fade, bb3 * fade
+    crack = (fbm(S3, 33, 24, 2) > 0.78).astype(np.float32)
+    for ch, v in ((0, 0.25), (1, 0.22), (2, 0.20)):
+        if ch == 0: rr3 = rr3 * (1 - crack * 0.5) + crack * v
+        elif ch == 1: gg3 = gg3 * (1 - crack * 0.5) + crack * v
+        else: bb3 = bb3 * (1 - crack * 0.5) + crack * v
+    save("painting", to_rgb(rr3, gg3, bb3))
+
     # --- шум-зерно для UI (film grain, RGBA) ---
     rng = np.random.default_rng(400)
     g = rng.random((128, 128))
