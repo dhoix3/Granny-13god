@@ -2,6 +2,9 @@ extends RefCounted
 
 # Автотест: запускает игру, проходит ключевые механики и сохраняет скриншоты.
 # Запуск: Godot.exe --path . -- --autotest
+# Переработка 2/3: один предмет в руках, дроп на пол, фиксированная
+# планировка (scenes/house.scn + house_plan.gd), миграция сейвов v1→v2,
+# парящий предмет, амбиент/окклюзия, детерминизм дома между запусками.
 
 var g: GrannyGame
 var checks := 0
@@ -19,8 +22,42 @@ func run(pgame: GrannyGame) -> void:
 	_check(g.player != null and g.granny != null and g.cat != null, "actors created")
 	_check(g.ui != null, "ui created")
 
+	# --- фиксированная планировка (план + запечённая сцена) ---
+	var lv0: LevelData = g.world.levels[0]
+	_check(lv0.containers.size() >= 12, "house has containers (%d)" % lv0.containers.size())
+	_check(lv0.doors.size() >= 10, "house has doors (%d)" % lv0.doors.size())
+	_check(lv0.decos.size() >= 45, "house has furniture (%d)" % lv0.decos.size())
+	_check(lv0.lamps.size() >= 10, "house has lamps (%d)" % lv0.lamps.size())
+	_check(HousePlan.PLAN["stairs"].size() == 3, "plan has 3 floor links (attic/cellar/garage)")
+	_check(lv0.stair_tiles.size() == 13, "house stair shaft tiles (%d)" % lv0.stair_tiles.size())
+	_check(lv0.room_names.size() >= 10, "house rooms named (%d)" % lv0.room_names.size())
+	_check(g.world.levels[1].stair_tiles.size() == 7, "attic stair shaft tiles")
+	_check(g.world.levels[3].stair_tiles.size() == 6, "cellar stair shaft tiles")
+	_check(g.world.levels[3].spiders.size() >= 3, "cellar spiders from plan")
+	_check(g.world.levels[1].get_tile(16, 5) == LevelData.ATTICWOOD, "attic beams built")
+	_check(g.world.levels[1].get_tile(3, 3) == LevelData.CAGE, "marusya cage built")
+	var has_fireplace := false
+	var has_bathtub := false
+	var has_car := false
+	var has_cradle := false
+	for lv in g.world.levels:
+		for d in lv.decos:
+			if d.kind == 19:
+				has_fireplace = true
+			if d.kind == 21:
+				has_bathtub = true
+			if d.is_car:
+				has_car = true
+			if d.is_cradle:
+				has_cradle = true
+	_check(has_fireplace, "fireplace exists")
+	_check(has_bathtub, "bathtub exists")
+	_check(has_car, "car exists")
+	_check(has_cradle, "cradle exists")
+
 	g.diff_index = 1
 	g.start_game()
+	g.diff.god_mode = true  # навигационные секции: Гренни не мешает (поимка тестируется отдельно)
 	await _frames(4)
 	await _shot("02_intro")
 
@@ -28,12 +65,6 @@ func run(pgame: GrannyGame) -> void:
 	g.fade_t = 0.0
 	await _frames(4)
 	await _shot("03_play")
-
-	var lv0: LevelData = g.world.levels[0]
-	_check(lv0.containers.size() > 0, "house has containers")
-	_check(lv0.doors.size() > 0, "house has doors")
-	_check(lv0.decos.size() > 0, "house has furniture")
-	_check(lv0.lamps.size() > 0, "house has lamps")
 
 	# --- реальное управление: клавиши и мышь ---
 	g.world.clear_traps()
@@ -78,27 +109,32 @@ func run(pgame: GrannyGame) -> void:
 	_check(g.player.trap_stuck <= 0.0, "space mashing frees the player")
 	g.player.trap_stuck = 0.0
 
-	# --- закрытая дверь физически не пускает ---
-	# 150 кадров, а не 55: в headless process-кадры идут быстрее physics-тиков
-	# (60 Гц), при 55 кадрах игрок может просто не дойти до двери — проверка
-	# должна зависеть от геометрии, а не от темпа кадров среды.
-	var door0 = lv0.doors[0]
+	# --- закрытая дверь физически не пускает (проход восток-запад) ---
+	# 150 кадров, а не 55: в headless process-кадры идут быстрее physics-тиков.
+	# Дверь (9,4) кухня↔холл: у неё чистые подходы (мебель не загораживает).
+	var door0 = null
+	for d0 in lv0.doors:
+		if d0.x == 9 and d0.y == 4:
+			door0 = d0
+			break
+	if door0 == null:
+		door0 = lv0.doors[0]
 	door0.open = false
 	g.world.update_doors(1.0)
-	g.player.place_at(0, door0.x + 0.5, door0.y + 2.2, -PI * 0.5)
+	g.player.place_at(0, door0.x - 1.6, door0.y + 0.5, 0.0)
 	await _frames(2)
 	_press(KEY_W, true)
 	await _frames(150)
 	_press(KEY_W, false)
 	var blocked := g.player.global_position - lv0.origin
-	_check(blocked.z > 13.5, "closed door blocks the player (z=%.2f)" % blocked.z)
+	_check(blocked.x < door0.x + 1.0, "closed door blocks the player (x=%.2f)" % blocked.x)
 	door0.open = true
 	g.world.update_doors(1.0)
 	_press(KEY_W, true)
 	await _frames(150)
 	_press(KEY_W, false)
 	var through := g.player.global_position - lv0.origin
-	_check(through.z < 13.2, "open door lets the player through (z=%.2f)" % through.z)
+	_check(through.x > door0.x + 1.6, "open door lets the player through (x=%.2f)" % through.x)
 	door0.open = false
 	g.world.update_doors(1.0)
 
@@ -130,13 +166,17 @@ func run(pgame: GrannyGame) -> void:
 	g.granny.line_t = 0.0
 	g.subs.clear()
 
-	# --- обыск контейнера ---
+	# --- ОДИН ПРЕДМЕТ: обыск, «руки заняты», дроп, подъём ---
 	var cont = null
 	for c in lv0.containers:
 		if c.item_id != Items.NONE:
 			cont = c
 			break
+	_check(cont != null, "fixed plan places items in the house")
 	if cont != null:
+		var found_id := int(cont.item_id)
+		# 1) руки заняты — предмет остаётся в контейнере
+		g.give_item(Items.BOTTLE)
 		g.player.place_at(0, cont.x + 0.5, cont.y + 1.5, -PI * 0.5)
 		g.update_target_scan()
 		_check(g.target_kind == 2 and g.target_obj == cont, "container targeted")
@@ -145,9 +185,41 @@ func run(pgame: GrannyGame) -> void:
 		g.e_down = true
 		g.interact_prog = 0.0
 		g.update_interaction(1.2)
-		_check(cont.searched, "container searched")
-		_check(g.inv.has(cont.item_id), "item picked up")
 		g.e_down = false
+		_check(cont.searched, "container searched with busy hands")
+		_check(int(cont.item_id) == found_id, "item stays inside when hands are busy")
+		_check(g.held_item == Items.BOTTLE, "hands still hold the bottle")
+		# 2) дроп на пол (G)
+		var pl_before := g.player_local()
+		g.drop_held()
+		_check(g.held_item == Items.NONE, "drop empties hands")
+		_check(g.ground_items.size() == 1, "dropped item lies on the floor")
+		var gi: Dictionary = g.ground_items[0]
+		_check(int(gi["id"]) == Items.BOTTLE and int(gi["level"]) == 0, "ground item carries id and level")
+		# 3) поднять с пола
+		g.player.place_at(0, float(gi["x"]) + 0.2, float(gi["y"]) + 0.2, 0.0)
+		g.update_target_scan()
+		_check(g.target_kind == 10, "ground item targeted")
+		g.take_ground_item(0)
+		_check(g.held_item == Items.BOTTLE and g.ground_items.size() == 0, "ground item picked up")
+		g.drop_held(true)
+		# 4) обыск с пустыми руками — предмет забирается
+		g.held_item = Items.NONE
+		g.player.set_held(0)
+		g.target_kind = 2
+		g.target_obj = cont
+		g.e_down = true
+		g.interact_prog = 0.0
+		g.update_interaction(0.4)
+		g.e_down = false
+		# searched уже true: добираем предмет повторным взаимодействием
+		g.e_hit = true
+		g.update_interaction(0.1)
+		g.e_hit = false
+		_check(g.held_item == found_id, "revealed item taken with free hands")
+		_check(int(cont.item_id) == Items.NONE, "container emptied after take")
+		_check(g.player.held_id == found_id, "player float model matches held item")
+		g.drop_held(true)
 	await _frames(2)
 	await _shot("04_search")
 
@@ -161,33 +233,69 @@ func run(pgame: GrannyGame) -> void:
 	g.e_hit = false
 	_check(door.open, "door opened")
 
-	# --- бутылка ---
-	g.inv.append(Items.BOTTLE)
+	# --- бутылка: бросок из рук отвлекает Гренни ---
+	g.give_item(Items.BOTTLE)
 	g.player.place_at(0, 15.5, 27.0, -PI * 0.5)
 	g.throw_bottle()
-	_check(not g.inv.has(Items.BOTTLE), "bottle consumed")
+	_check(g.held_item == Items.NONE, "bottle consumed from hands")
 	await _frames(20)
 	_check(g.throwns.size() >= 0, "bottle update safe")
 
-	# --- арбалет ---
-	g.inv.append(Items.CROSSBOW)
-	g.inv.append(Items.DART)
+	# --- арбалет: стрела из внутреннего магазина ---
+	g.give_item(Items.CROSSBOW)
+	g.dart_ammo = 2
 	g.fire_crossbow()
-	_check(not g.inv.has(Items.DART), "dart consumed")
+	_check(g.dart_ammo == 1, "dart consumed from crossbow ammo")
+	# стрела с пола заряжает арбалет (пол чист от предыдущих дропов)
+	g.clear_ground_items()
+	g.spawn_ground_item(Items.DART, 0, 15.6, 26.4)  # точка на полу (не в стене)
+	g.take_ground_item(0)
+	_check(g.dart_ammo == 2 and g.held_item == Items.CROSSBOW, "floor dart reloads crossbow")
+	# арбалет полон — стрела остаётся лежать
+	g.dart_ammo = 3
+	g.spawn_ground_item(Items.DART, 0, 15.6, 26.4)  # точка на полу (не в стене)
+	g.take_ground_item(0)
+	_check(g.dart_ammo == 3 and g.ground_items.size() == 1, "full crossbow leaves dart on floor")
+	g.clear_ground_items()
+	g.drop_held(true)
 
-	# --- чердак и кошка ---
-	g.player.place_at(0, 4.5, 6.0, -PI * 0.5)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 1, "switched to attic")
-	_check(g.cat != null, "cat present")
+	# --- НАСТОЯЩИЕ ЛЕСТНИЦЫ: физический подъём на чердак (без телепортов) ---
+	g.clear_ground_items()
+	g.player.place_at(0, 10.5, 2.75, 0.0)  # низ марша (шахта x10..16, марш x10→17)
+	await _frames(6)
+	for i in 12:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 1:
+			break
+	_check(g.player.level == 1, "physical stairs to attic (level derived from world Y)")
+	var py := g.player.global_position.y
+	_check(py > 1.3 and py < 3.1, "player mid-stair/attic height y=%.2f" % py)
+	# спуск: с верхней площадки марша на запад, до пола дома
+	g.player.place_at(1, 17.5, 2.5, PI)
+	await _frames(6)
+	var descended := false
+	for i in 12:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 0 and g.player.global_position.y < 0.35:
+			descended = true
+			break
+	_check(descended, "physical stairs down from attic and back on house floor (y=%.2f)" % g.player.global_position.y)
+	g.player.place_at(1, 12.5, 4.5, PI * 0.5)
+	await _frames(4)
 	await _shot("05_attic")
 
-	# --- кошка злится на свет и шум ---
+	# --- кошка: злость на свет, молоко из рук ---
 	g.cat.fed = false
 	g.cat.angry = false
 	g.cat.angry_t = 0.0
 	g.attic_alert_t = 0.0
+	g.player.place_at(1, g.cat.x, g.cat.y + 1.7, -PI * 0.5)
+	await _frames(3)
+	_check(g.player.level == 1, "player on attic with the cat")
 	g.player.place_at(1, g.cat.x, g.cat.y + 1.7, -PI * 0.5)
 	g.player.flashlight_on = true
 	g.player.crouch = false
@@ -198,29 +306,66 @@ func run(pgame: GrannyGame) -> void:
 	g.cat.angry = false
 	g.cat.angry_t = 0.0
 	g.attic_alert_t = 0.0
-
-	g.inv.append(Items.MILK)
+	g.give_item(Items.MILK)
+	_check(g.has_item(Items.MILK), "milk in hands")
 	g.remove_item(Items.MILK)
-	g.inv.append(Items.MILK)
 	g.cat.feed(g)
 	_check(g.cat.fed, "cat fed")
-	g.remove_item(Items.MILK)
+	_check(g.held_item == Items.NONE, "milk consumed")
 	await _frames(2)
 	await _shot("06_cat")
 
-	# --- подвал и пауки ---
-	g.player.place_at(0, 4.5, 27.0, -PI * 0.5)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 3, "switched to cellar")
+	# --- подвал: физический спуск по лестнице (шахта x3..8, вход с запада) ---
+	g.player.place_at(0, 2.5, 2.5, 0.0)
+	await _frames(6)
+	for i in 12:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 3:
+			break
+	_check(g.player.level == 3, "physical stairs to cellar (level derived from world Y)")
+	# пауки: безопасный тайл и паутина
+	g.player.place_at(3, 16.5, 9.5, 0.0)
 	_check(g.in_spider_web() == false, "web check safe")
+	g.player.place_at(3, 5.5, 5.5, 0.0)
+	_check(g.in_spider_web(), "player inside the cellar web")
+	g.player.place_at(3, 16.5, 9.5, PI * 0.5)
+	await _frames(4)
 	await _shot("07_cellar")
 
-	# --- гараж ---
-	g.player.place_at(0, 14.5, 27.0, -PI * 0.5)
-	g.switch_level()
-	await _frames(3)
-	_check(g.player.level == 2, "switched to garage")
+	# --- пристройка (гараж): физический проход через дверь в заднем коридоре ---
+	var garage_door = null
+	for d in lv0.doors:
+		if d.x == 31 and d.y == 28:
+			garage_door = d
+			break
+	_check(garage_door != null, "garage link door exists in the house plan")
+	garage_door.open = true
+	g.world.update_doors(1.0)
+	g.player.place_at(0, 30.2, 28.5, 0.0)
+	await _frames(6)
+	for i in 8:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 2:
+			break
+	_check(g.player.level == 2, "physical walk through garage door (level from world X)")
+	# и обратно в дом: разворачиваемся на западе пристройки и идём на запад
+	g.player.place_at(2, 4.5, 12.5, PI)
+	await _frames(6)
+	for i in 8:
+		_press(KEY_W, true)
+		await _frames(60)
+		_press(KEY_W, false)
+		if g.player.level == 0:
+			break
+	_check(g.player.level == 0, "physical walk back from garage")
+	garage_door.open = false
+	g.world.update_doors(1.0)
+	g.player.place_at(2, 7.5, 9.5, PI * 0.5)
+	await _frames(4)
 	await _shot("08_garage")
 
 	# --- машина: ключ, аккумулятор и побег ---
@@ -232,13 +377,14 @@ func run(pgame: GrannyGame) -> void:
 	_check(car != null, "garage has a car")
 	if car != null:
 		g.player.place_at(2, car.x, car.y + 1.6, -PI * 0.5)
-		g.inv.append(Items.CAR_KEY)
-		g.inv.append(Items.CAR_BATTERY)
+		g.give_item(Items.CAR_KEY)
 		g.target_kind = 7
 		g.target_obj = car
 		g.e_down = true
 		g.update_interaction(3.0)
 		_check(g.car_key_installed, "car key installed")
+		_check(g.held_item == Items.NONE, "car key consumed")
+		g.give_item(Items.CAR_BATTERY)
 		g.update_interaction(3.0)
 		_check(g.car_battery_installed, "car battery installed")
 		g.e_down = false
@@ -248,11 +394,9 @@ func run(pgame: GrannyGame) -> void:
 		g._set_state(g.STATE_PLAY)
 		g.fade_t = 0.0
 
-	# --- возвращаемся в дом, открываем замки ---
-	g.player.place_at(0, 15.5, 28.4, PI * 0.5)
-	g.inv.append(Items.KEY)
-	g.inv.append(Items.CROWBAR)
-	g.inv.append(Items.NOTE)
+	# --- возвращаемся в дом, открываем замки (предметы уходят в замки) ---
+	g.player.place_at(0, 19.5, 28.5, -PI * 0.5)
+	await _frames(2)
 	var front = null
 	for d in lv0.doors:
 		if d.front:
@@ -260,24 +404,28 @@ func run(pgame: GrannyGame) -> void:
 			break
 	_check(front != null, "front door exists")
 	if front != null:
+		g.player.place_at(0, front.x + 0.5, front.y - 1.5, PI * 0.5)
 		g.target_kind = 5
 		g.target_obj = front
-		g.e_down = true
-		for i in 3:
+		for lock_item in [Items.KEY, Items.CROWBAR, Items.NOTE]:
+			g.give_item(lock_item)
+			g.e_down = true
 			g.interact_prog = 0.0
 			g.update_interaction(1.6)
-		g.e_down = false
+			g.e_down = false
 		_check(g.count_locks() == 3, "three locks opened")
+		_check(g.held_item == Items.NONE, "lock items consumed")
 		_check(g.world.lock_meshes.size() >= 3, "lock meshes exist")
 	await _frames(2)
 	await _shot("09_locks")
 
 	# --- побег через входную дверь после трёх замков ---
-	g.e_down = false
 	g.e_hit = true
+	g.target_kind = 5
+	g.target_obj = front
 	g.update_interaction(0.1)
-	_check(g.state == g.STATE_WIN and g.last_win == g.WIN_DOOR, "front door escape ending")
 	g.e_hit = false
+	_check(g.state == g.STATE_WIN and g.last_win == g.WIN_DOOR, "front door escape ending")
 	g._set_state(g.STATE_PLAY)
 	g.fade_t = 0.0
 
@@ -287,14 +435,53 @@ func run(pgame: GrannyGame) -> void:
 	await _shot("10_journal")
 	g.journal = false
 
-	# --- поимка ---
+	# --- Гренни поднимается по ТЕМ ЖЕ лестницам (без телепортов) ---
+	g.player.place_at(1, 18.5, 6.5, 0.0)  # игрок на чердаке — Гренни идёт следом
+	g.granny.spawn(g.world.levels[0], 10.5, 3.5, PI)
+	g.granny.state = GrannyAI.PATROL
+	g.granny.stair_wish = 1
+	g.granny.level_switch_t = 0.0
+	g.granny.path.clear()
+	g.granny.path_idx = 0
+	var gclimbed := false
+	for i in 130:
+		g.granny.update(0.12, g)
+		if g.granny.level == 1 and g.granny.stair.is_empty() and g.granny.state != GrannyAI.CLIMB:
+			gclimbed = true
+			break
+	_check(gclimbed, "granny climbs the real stairs to attic")
+	var gy := g.granny.global_position.y
+	_check(gy > 2.35 and gy < 2.85, "granny stands on attic floor (y=%.2f)" % gy)
+	# и спускается обратно за игроком
+	g.player.place_at(0, 15.5, 20.0, -PI * 0.5)
+	g.granny.stair_wish = 0
+	g.granny.level_switch_t = 0.0
+	var gdesc := false
+	for i in 130:
+		g.granny.update(0.12, g)
+		if g.granny.level == 0 and g.granny.stair.is_empty() and g.granny.state != GrannyAI.CLIMB:
+			gdesc = true
+			break
+	_check(gdesc, "granny descends the real stairs")
+	_check(g.granny.global_position.y < 0.35, "granny back on house floor")
+
+	# --- поимка: предмет падает там, где поймали ---
+	g.diff.god_mode = false
+	g.clear_ground_items()
+	g.give_item(Items.KEY)
 	g.player.place_at(0, 15.5, 20.0, -PI * 0.5)
 	g.on_caught()
+	_check(g.held_item == Items.NONE, "caught player drops the item")
+	_check(g.ground_items.size() == 1, "dropped item persists after catch")
+	var drop_pos: Vector2 = Vector2(float(g.ground_items[0]["x"]), float(g.ground_items[0]["y"]))
+	_check(Vector2(15.5, 20.0).distance_to(drop_pos) < 1.2, "item dropped near catch point")
 	await _frames(6)
 	await _shot("11_caught")
 	await g.get_tree().create_timer(3.2).timeout
 	_check(g.state == g.STATE_PLAY, "respawn after caught")
 	_check(g.day == 2, "day advanced")
+	_check(g.ground_items.size() == 1, "dropped item survives respawn")
+	g.diff.god_mode = true
 
 	# --- победа ---
 	g.win_game(g.WIN_DOOR)
@@ -304,8 +491,10 @@ func run(pgame: GrannyGame) -> void:
 
 	# --- проигрыш по дням ---
 	g._set_state(g.STATE_PLAY)
+	g.diff.god_mode = false
 	g.day = g.max_days
 	g.on_caught()
+	g.diff.god_mode = true
 	await g.get_tree().create_timer(3.2).timeout
 	await _frames(2)
 	await _shot("13_over")
@@ -325,12 +514,10 @@ func run(pgame: GrannyGame) -> void:
 	# --- сложный режим: четвертый замок ---
 	g.diff_index = 2
 	g.start_game()
+	g.diff.god_mode = true
 	g._set_state(g.STATE_PLAY)
 	g.fade_t = 0.0
-	g.inv.append(Items.KEY)
-	g.inv.append(Items.CROWBAR)
-	g.inv.append(Items.NOTE)
-	g.inv.append(Items.NOTE2)
+	g.clear_ground_items()
 	var front2 = null
 	for d in g.world.levels[0].doors:
 		if d.front:
@@ -338,20 +525,22 @@ func run(pgame: GrannyGame) -> void:
 			break
 	_check(front2 != null, "hard mode front door exists")
 	if front2 != null:
+		g.player.place_at(0, front2.x + 0.5, front2.y - 1.5, PI * 0.5)
 		g.target_kind = 5
 		g.target_obj = front2
-		g.e_down = true
-		for i in 4:
+		for lock_item in [Items.KEY, Items.CROWBAR, Items.NOTE, Items.NOTE2]:
+			g.give_item(lock_item)
+			g.e_down = true
 			g.interact_prog = 0.0
 			g.update_interaction(1.6)
-		g.e_down = false
+			g.e_down = false
 		_check(g.count_locks() == 3, "hard mode: three locks opened")
 		_check(g.lock4, "hard mode: fourth lock opened")
 
 	# --- секретная концовка: Тедди в колыбели ---
 	g.car_key_installed = true
 	g.car_battery_installed = true
-	g.inv.append(Items.TEDDY)
+	g.give_item(Items.TEDDY)
 	var cradle = null
 	for d in g.world.levels[1].decos:
 		if d.is_cradle:
@@ -379,7 +568,7 @@ func run(pgame: GrannyGame) -> void:
 	var sens_before: float = g.settings.mouse_sensitivity
 	var shadows_before: bool = g.settings.flashlight_shadows
 	g._set_state(g.STATE_TITLE)
-	g.menu_idx = 4
+	g.menu_idx = 2
 	g._activate_title_item()
 	_check(g.state == g.STATE_SETTINGS, "title menu opens settings")
 	g.settings_idx = 3
@@ -389,11 +578,11 @@ func run(pgame: GrannyGame) -> void:
 	g._on_key(KEY_LEFT)
 	_check(g.settings.mouse_sensitivity < sens_before, "left decreases mouse sensitivity")
 	g.settings.mouse_sensitivity = sens_before
-	g.settings_idx = 6
-	g._cycle_setting(6)
+	g.settings_idx = 7
+	g._cycle_setting(7)
 	_check(g.settings.flashlight_shadows != shadows_before, "flashlight shadows toggles")
 	_check(g.player.flashlight.shadow_enabled == g.settings.flashlight_shadows, "shadow setting applies to flashlight")
-	g._cycle_setting(6)
+	g._cycle_setting(7)
 	_check(g.settings.flashlight_shadows == shadows_before, "flashlight shadows restored")
 	await _frames(2)
 	await _shot("18_settings")
@@ -421,63 +610,58 @@ func run(pgame: GrannyGame) -> void:
 	_check(g.settings.fullscreen == fs_before, "F11 toggles fullscreen back")
 	g.settings.save_settings()
 
-	# --- СОХРАНЕНИЯ: запись, метаданные, загрузка состояния ---
+	# --- СОХРАНЕНИЯ УДАЛЕНЫ: зависимостей и кнопок быть не должно ---
+	_check(not FileAccess.file_exists("res://scripts/save_system.gd"),
+		"save system script removed from project")
+	var save_menu_bad := false
+	for it in g.menu_items:
+		var s := str(it)
+		if "ЗАГРУЗ" in s or "СОХРАН" in s or s == "ПРОДОЛЖИТЬ":
+			save_menu_bad = true
+	_check(not save_menu_bad and str(g.menu_items[0]) == "НОВАЯ ИГРА",
+		"title menu starts with new game, no save items")
+	var pause_save_bad := false
+	for it in g.pause_items:
+		var ps := str(it)
+		if "ЗАГРУЗ" in ps or "СОХРАН" in ps:
+			pause_save_bad = true
+	_check(not pause_save_bad and g.pause_items.size() == 5,
+		"pause menu without save/load items")
+	# новая игра запускается напрямую и не наследует прогресс прошлой сессии
 	g.diff_index = 1
 	g.start_game()
+	g.diff.god_mode = true
 	g._set_state(g.STATE_PLAY)
 	g.fade_t = 0.0
-	g.inv.append(Items.KEY)
+	g.day = 4
+	g.max_days = 7
 	g.locks[0] = true
-	g.play_time = 77.0
-	g.player.place_at(0, 10.5, 8.5, 1.0)
-	_check(SaveSystem.save_run(g, SaveSystem.SLOTS[0]), "save_run writes slot1")
-	var meta := SaveSystem.read_meta(SaveSystem.SLOTS[0])
-	_check(meta.exists, "slot1 meta exists")
-	_check(meta.day == 1 and meta.locks == 1 and meta.max_days == 5, "slot1 meta fields correct")
-	_check(SaveSystem.latest_slot() != "", "latest slot found")
-	g.inv.clear()
-	g.locks[0] = false
-	g.day = 3
-	g.play_time = 999.0
-	g.player.place_at(0, 24.5, 27.5, 2.5)
-	var cont0 = g.world.levels[0].containers[0]
-	cont0.searched = true
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[0]), "load_run restores slot1")
-	_check(g.day == 1, "load restores day")
-	_check(g.max_days == 5, "load restores max days")
-	_check(g.locks[0], "load restores locks")
-	_check(g.inv.has(Items.KEY), "load restores inventory")
-	_check(absf(g.play_time - 77.0) < 0.5, "load restores play time")
-	_check(g.player.level == 0, "load restores player level")
-	var plp := g.player_local()
-	_check(Vector2(plp.x - 10.5, plp.y - 8.5).length() < 0.6, "load restores position")
-	_check(not cont0.searched, "load resets searched containers")
-	_check(g.state == g.STATE_PLAY, "load enters play state")
-	_check(g.diff.name == "НОРМАЛЬНО", "load restores difficulty")
-
-	# --- экраны сохранения/загрузки через меню паузы ---
-	g._set_state(g.STATE_PAUSE)
-	g.pause_idx = 1
-	g._activate_pause_item()
-	_check(g.state == g.STATE_SAVE, "pause opens save screen")
-	await _frames(2)
-	await _shot("19_saves")
-	g.save_idx = 2  # ALL_SLOTS[2] == "slot2"
-	g._activate_save_slot()
-	_check(g.state == g.STATE_PAUSE, "saving returns to pause")
-	_check(SaveSystem.read_meta(SaveSystem.SLOTS[1]).exists, "slot2 written from UI")
-	g._set_state(g.STATE_PAUSE)
-	g.pause_idx = 2
-	g._activate_pause_item()
-	_check(g.state == g.STATE_LOAD, "pause opens load screen")
-	g._on_key(KEY_ESCAPE)
-	_check(g.state == g.STATE_PAUSE, "load screen Esc returns to pause")
-	g._set_state(g.STATE_TITLE)
+	g.locks[1] = true
+	g.held_item = Items.KEY
+	g.player.set_held(Items.KEY)
+	g.reset_to_title()
+	_check(g.state == g.STATE_TITLE, "exit run returns to title")
 	g.menu_idx = 0
 	g._activate_title_item()
-	_check(g.state == g.STATE_PLAY, "continue loads latest save")
+	_check(g.state == g.STATE_INTRO, "new game starts directly from title (intro)")
+	g._on_key(KEY_ENTER)
+	_check(g.state == g.STATE_PLAY, "new game intro enters play")
+	_check(g.day == 1 and g.max_days == 5, "new game resets day counters (no carry-over)")
+	_check(not g.locks[0] and not g.locks[1], "new game resets locks")
+	_check(g.held_item == Items.NONE and g.player.held_id == 0, "new game starts empty-handed")
+	# бывшая точка автосейва (интро) и переход дня работают без модуля сохранений
+	g._set_state(g.STATE_INTRO)
+	g._on_key(KEY_ENTER)
+	_check(g.state == g.STATE_PLAY, "intro-to-play transition works without autosave")
+	g.start_game()
+	g._set_state(g.STATE_CAUGHT)
+	g.caught_t = 0.0
+	g._update_caught(999.0)  # путь смены дня, где раньше был автосейв
+	await _frames(2)
+	_check(g.day == 2 and (g.state == g.STATE_PLAY or g.state == g.STATE_OVER),
+		"day rollover runs without save system (day=%d state=%d)" % [g.day, g.state])
 
-	# --- музыка и 3D-звук ---
+	# --- музыка, амбиент и 3D-звук ---
 	_check(Audio.streams.has("music_menu") and Audio.streams.has("music_ambient"), "music tracks generated")
 	_check(Audio.music_player != null, "music player exists")
 	_check(Audio.streams.has("hum"), "granny hum generated")
@@ -489,10 +673,45 @@ func run(pgame: GrannyGame) -> void:
 	var ch := root0.get_child_count()
 	Audio.play3d("break", root0, Vector3(6, 1.0, 8), 0.5, 1.0)
 	_check(root0.get_child_count() == ch + 1, "play3d spawns positional node")
+	# амбиентные петли по этажам
+	_check(Audio.streams.has("wind_loop") and Audio.streams.has("attic_loop") and Audio.streams.has("cellar_loop"), "ambient loops generated")
+	# этаж игрока ВЫВОДИТСЯ из мировой позиции — меняем его place_at
+	g.player.place_at(1, 12.5, 4.5, PI * 0.5)
+	await _frames(2)
+	g._update_atmosphere(0.1)
+	_check(Audio._amb_target == "attic_loop", "attic ambient layer selected")
+	g.player.place_at(3, 16.5, 9.5, 0.0)
+	g._update_atmosphere(0.1)
+	_check(Audio._amb_target == "cellar_loop", "cellar ambient layer selected")
+	g.player.place_at(0, 15.5, 15.5, 0.0)
+	g._update_atmosphere(0.1)
+	_check(Audio._amb_target == "wind_loop", "house ambient layer selected")
+	# окклюзия: стена глушит звук
+	g.player.place_at(0, 15.5, 15.5, 0.0)
+	var occ_same: float = Audio.occlusion_factor(lv0, Vector2(15.5, 15.5), Vector2(16.5, 16.5))
+	var occ_wall: float = Audio.occlusion_factor(lv0, Vector2(15.5, 15.5), Vector2(8.5, 8.5))
+	_check(occ_same == 1.0, "no occlusion in same room")
+	_check(occ_wall < 1.0, "wall between rooms muffles sound")
+	# музыкальные состояния: chase → return
+	g.granny.state = GrannyAI.INVESTIGATE
+	g.granny.level = g.player.level
+	g.chase_cool = 0.0
+	g._update_music_intensity()
+	_check(Audio._pending_track == "music_tension", "tension track on investigate")
+	g.granny.state = GrannyAI.CHASE
+	g._update_music_intensity()
+	_check(Audio._pending_track == "music_chase", "chase track on chase")
+	_check(g.chase_cool > 0.0, "chase cooldown set")
+	g.granny.state = GrannyAI.PATROL
+	g._update_music_intensity()
+	_check(Audio._pending_track == "music_return", "return track right after chase")
+	g.chase_cool = 0.0
+	g._update_music_intensity()
+	_check(Audio._pending_track == "" or Audio._pending_track == "music_ambient", "ambient restored on patrol")
 
 	# --- мышь в меню: ховер по прямоугольникам ---
 	g._set_state(g.STATE_TITLE)
-	await _frames(2)  # даём _draw_title перестроить прямоугольники кликов
+	await _frames(2)
 	var rects := g.ui.hover_rects
 	_check(rects.size() == g.menu_items.size(), "title menu exposes click rects")
 	var all_cover := true
@@ -506,13 +725,15 @@ func run(pgame: GrannyGame) -> void:
 		if not covered:
 			all_cover = false
 	_check(all_cover, "every menu rect covers its own center")
-	g.menu_idx = 2
+	# сохранений нет: первый пункт — НОВАЯ ИГРА, запускает игру напрямую
+	g.menu_idx = 0
 	g._activate_title_item()
-	_check(g.state == g.STATE_LOAD, "title menu opens load screen")
-	g._on_key(KEY_ESCAPE)
-	_check(g.state == g.STATE_TITLE, "load screen Esc from title returns to title")
+	_check(g.state == g.STATE_INTRO, "title menu starts new game directly (intro)")
+	g._on_key(KEY_ENTER)
+	_check(g.state == g.STATE_PLAY, "intro Enter enters play")
+	g.reset_to_title()
 
-	# --- мышь в паузе: ховер-прямоугольники строятся для паузы ---
+	# --- мышь в паузе ---
 	g._set_state(g.STATE_PAUSE)
 	await _frames(2)
 	var prects := g.ui.hover_rects
@@ -523,7 +744,6 @@ func run(pgame: GrannyGame) -> void:
 		if not prects[i].has_point(pc):
 			pause_cover = false
 	_check(pause_cover, "pause rects cover their centers")
-	# клик по подсвеченному пункту активирует его
 	g.pause_idx = 0
 	g.ui.hover_idx = 0
 	g._menu_click()
@@ -531,54 +751,409 @@ func run(pgame: GrannyGame) -> void:
 	g._set_state(g.STATE_PAUSE)
 	await _frames(2)
 
-	# --- повреждённые и отсутствующие сейвы ---
+	# --- переработка 2: ресурсы, профили, парящий предмет ---
+	var ui_bold: Font = g.ui.font_bold
+	_check(ui_bold != null, "ui bold font loaded")
+	_check(g.ui.font_reg != null, "ui regular font loaded")
+	_check(g.ui.vignette_tex != null and g.ui.fog_tex != null, "ui atmosphere textures loaded")
+	_check(Audio.streams.size() >= 57, "audio streams loaded (%d)" % Audio.streams.size())
+	var menu_stream: AudioStream = Audio.streams.get("music_menu")
+	var looped := false
+	if menu_stream is AudioStreamWAV:
+		looped = (menu_stream as AudioStreamWAV).loop_mode == AudioStreamWAV.LOOP_FORWARD
+	_check(looped, "menu music loops")
+	for snd in ["step_rug", "step_wood", "step_concrete", "granny_step2", "granny_step3",
+			"granny_gasps", "granny_lost", "granny_hum", "drawer", "stairs", "metal_door",
+			"item_drop", "house_settle", "window_scratch", "floor_creak2", "music_return",
+			"wind_loop", "cellar_loop", "attic_loop", "music_tension", "music_chase"]:
+		_check(Audio.streams.has(snd), "overhaul sound present: " + snd)
+	# профили качества: нормальные карты включаются/выключаются, причём
+	# РЕГРЕССИЯ-фикс: один и тот же экземпляр мутируется на месте —
+	# пересоздание кэша не обновляло уже созданные меши/руки
+	Mats.set_quality(0)
+	var low_q: StandardMaterial3D = Mats.mat("wood")
+	_check(not low_q.normal_enabled, "quality low disables normal maps")
+	Mats.set_quality(2)
+	var hi_q: StandardMaterial3D = Mats.mat("wood")
+	_check(hi_q.normal_enabled, "quality high enables normal maps")
+	_check(hi_q == low_q, "quality mutates same material instance")
+	# парящий предмет: модели построены, видна только удерживаемая
 	g._set_state(g.STATE_PLAY)
 	g.fade_t = 0.0
-	var udir := DirAccess.open("user://")
-	udir.make_dir_recursive("saves")
-	var fw := FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw.store_string("{это не json!!!")
-	fw.close()
-	var bad_meta := SaveSystem.read_meta(SaveSystem.SLOTS[2])
-	_check(not bad_meta.exists, "corrupted json reports missing meta")
-	_check(not SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "corrupted json refuses to load")
-	fw = FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw.store_string("{\"meta\": {\"day\": 2}}")
-	fw.close()
-	_check(not SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "json without state refuses to load")
-	_check(g.state == g.STATE_PLAY, "failed load keeps play state")
-	var m_missing := SaveSystem.read_meta("no_such_slot")
-	_check(not m_missing.exists, "missing slot reports missing")
-	_check(not SaveSystem.load_run(g, "no_such_slot"), "missing slot refuses to load")
-	# семантический мусор в валидном json: клампы и фильтры
-	fw = FileAccess.open("user://saves/slot3.json", FileAccess.WRITE)
-	fw.store_string(JSON.stringify({
-		"meta": {},
-		"state": {
-			"diff_index": 99, "day": 999, "max_days": 0, "deaths": -5, "play_time": -12.0,
-			"player": {"level": 55, "x": -12345.0, "y": -9999.0},
-			"inv": [0, 3, 99, "бред"],
-			"armed_traps": [{"lv": 31, "x": -50.0, "y": -50.0}],
-		},
-	}))
-	fw.close()
-	_check(SaveSystem.load_run(g, SaveSystem.SLOTS[2]), "garbage-but-valid save loads")
-	_check(g.diff_index >= 0 and g.diff_index < g.diffs.size(), "diff index clamped")
-	_check(g.max_days >= 1, "max days clamped positive")
-	_check(g.day >= 1 and g.day <= g.max_days, "day clamped into range")
-	_check(g.deaths >= 0, "deaths clamped non-negative")
-	_check(g.play_time >= 0.0, "play time clamped non-negative")
-	_check(g.player.level >= 0 and g.player.level < g.world.levels.size(), "player level clamped")
-	var glv2: LevelData = g.world.levels[g.player.level]
-	var pp2: Vector3 = g.player.global_position - glv2.origin
-	_check(pp2.x >= 0.0 and pp2.x <= glv2.w and pp2.z >= 0.0 and pp2.z <= glv2.h, "player position clamped into level")
-	_check(not glv2.solid_at(pp2.x, pp2.z), "player not stuck inside a wall")
-	var inv_ok := g.inv.size() == 1 and g.inv[0] == Items.NOTE
-	_check(inv_ok, "invalid inventory ids filtered out")
-	var trap_total := 0
+	g.player.set_held(Items.CROSSBOW)
+	await _frames(2)
+	_check(g.player.item_root != null, "item float node exists")
+	_check(g.player.item_root.get_child_count() >= 12, "item models built (%d)" % g.player.item_root.get_child_count())
+	_check(g.player.item_root.visible, "held item visible in play state")
+	var cb_visible := false
+	for c in g.player.item_root.get_children():
+		if c is Node3D and (c as Node3D).visible:
+			cb_visible = true
+	_check(cb_visible, "held item node visible")
+	_check(not g.player.item_root.visible or g.player.held_id == Items.CROSSBOW, "only held item shown")
+	g.player.start_inspect()
+	_check(g.player._inspect_t >= 0.0, "inspect animation starts")
+	g.player._inspect_t = -1.0
+	g.player.set_held(0)
+	await _frames(1)
+	_check(not g.player.item_root.visible or g.player.held_id == 0, "empty hands hide the item")
+	# шаги по поверхностям
+	g.player.place_at(0, 15.5, 27.2, -PI * 0.5)
+	var surf := g.player._step_surface()
+	_check(surf == "step" or surf == "step2", "wood floor step sound (%s)" % surf)
+	# переход-затемнение между экранами
+	var ta_before: float = g.transition_a
+	g._set_state(g.STATE_PAUSE)
+	_check(g.transition_a > ta_before or g.transition_a > 0.9, "state transition fade set")
+	g._set_state(g.STATE_PLAY)
+	# сенсорное управление: проводка кнопок и джойстика
+	var tc := TouchControls.new()
+	g.add_child(tc)
+	g.touch = tc
+	tc.setup(g)
+	tc._press("E", true)
+	_check(g.touch_e, "touch E press wires flag")
+	tc._press("E", false)
+	_check(not g.touch_e, "touch E release clears flag")
+	tc._press("F", true)
+	_check(not g.player.flashlight_on, "touch F toggles flashlight")
+	tc._press("F", true)
+	_check(g.player.flashlight_on, "touch F toggles back")
+	tc.joy_idx = 3
+	tc.joy_vec = Vector2(0.0, -1.0)
+	_check(g.player._joy().y < -0.9, "touch joystick vector reaches player")
+	tc.queue_free()
+	g.touch = null
+	g.touch_e = false
+	# --- ФИКСИРОВАННАЯ ПЛАНИРОВКА: повторный старт даёт тот же дом ---
+	# два ПОЛНЫХ старта игры: раскладка предметов и капканов совпадает
+	g.diff_index = 1
+	g.start_game()
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	var snap_a := []
 	for lvx in g.world.levels:
-		trap_total += lvx.traps.size()
-	_check(trap_total == 0, "garbage trap coords filtered out")
+		for c in lvx.containers:
+			snap_a.append("%d:%d:%d:%d" % [lvx.id, c.x, c.y, int(c.item_id)])
+	var traps_a := []
+	for t in g.world.levels[0].traps:
+		traps_a.append("%0.1f:%0.1f" % [t.x, t.y])
+	g.start_game()
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	var snap_b := []
+	for lvx in g.world.levels:
+		for c in lvx.containers:
+			snap_b.append("%d:%d:%d:%d" % [lvx.id, c.x, c.y, int(c.item_id)])
+	var traps_b := []
+	for t in g.world.levels[0].traps:
+		traps_b.append("%0.1f:%0.1f" % [t.x, t.y])
+	_check(str(snap_a) == str(snap_b), "fixed items identical between runs")
+	_check(str(traps_a) == str(traps_b), "fixed traps identical between runs")
+	_check(traps_b.size() == 3, "normal difficulty places 3 plan traps (%d)" % traps_b.size())
+	var plan_spots: Array = HousePlan.PLAN["trap_spots"]
+	var all_on_plan := true
+	for t in g.world.levels[0].traps:
+		var on_plan := false
+		for s in plan_spots:
+			if int(s[0]) + 0.5 == t.x and int(s[1]) + 0.5 == t.y:
+				on_plan = true
+		if not on_plan:
+			all_on_plan = false
+	_check(all_on_plan, "every trap sits on a plan spot")
+
+	# замер CPU-времени кадра (headless = физика+скрипты, без рендера)
+	var times: Array[float] = []
+	for i in 240:
+		var t0 := Time.get_ticks_usec()
+		await _frames(1)
+		times.append(float(Time.get_ticks_usec() - t0) / 1000.0)
+	times.sort()
+	var avg := 0.0
+	for t in times:
+		avg += t
+	avg /= float(times.size())
+	var p95: float = times[int(times.size() * 0.95)]
+	print("AUTOTEST perf frame_ms avg=%.2f p95=%.2f" % [avg, p95])
+
+	# ================= РЕГРЕССИИ ГЛУБОКОГО ИСПРАВЛЕНИЯ =================
+
+	# --- РЕГРЕССИЯ 1: видна ТОЛЬКО модель удерживаемого предмета ---
+
+	g.diff_index = 1
+	g.start_game()
+	g.diff.god_mode = true
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	await _frames(3)
+	g.player.set_held(0)
+	await _frames(1)
+	var any_vis := false
+	for nid in g.player._item_nodes:
+		if (g.player._item_nodes[nid] as Node3D).visible:
+			any_vis = true
+	_check(not any_vis and not g.player.item_root.visible, "empty hands show no item model")
+	for mid in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]:
+		g.player.set_held(mid)
+		await _frames(1)
+		_check(g.player._item_nodes.has(mid) and (g.player._item_nodes[mid] as Node3D).visible,
+			"item %d model visible" % mid)
+		var others := false
+		for nid in g.player._item_nodes:
+			if int(nid) != mid and (g.player._item_nodes[nid] as Node3D).visible:
+				others = true
+		_check(not others, "item %d hides all other models" % mid)
+	# интеграция с give_item (путь подбора из контейнера)
+	g.player.set_held(0)
+	g.give_item(Items.KEY)
+	_check(g.player._item_nodes.has(1) and (g.player._item_nodes[1] as Node3D).visible
+		and g.player.held_id == 1, "give_item shows only key model")
+	g.player.set_held(0)
+	g.held_item = Items.NONE
+
+	# --- РЕГРЕССИЯ 2: одноразовые эффекты не срабатывают повторно ---
+
+	g.diff_index = 1
+	g.start_game()
+	g.diff.god_mode = true
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	g.clear_ground_items()
+	# батарейка: подбор даёт заряд, дроп+подбор — НЕ даёт второй
+	g.player.battery = 0.2
+	g.give_item(Items.BATTERY)
+	_check(absf(g.player.battery - 0.75) < 0.001, "battery effect applies on first pickup")
+	g.drop_held(true)
+	_check(g.ground_items.size() == 1 and bool(g.ground_items[0].get("fx", false)),
+		"used battery keeps fx flag on floor")
+	g.player.battery = 0.1
+	g.take_ground_item(0)
+	_check(absf(g.player.battery - 0.1) < 0.001, "re-picking used battery gives no second effect")
+	g.clear_ground_items()
+	# бинт: аналогично
+	g.player.health = 0.4
+	g.give_item(Items.BANDAGE)
+	_check(absf(g.player.health - 0.9) < 0.001, "bandage effect applies on first pickup")
+	g.drop_held(true)
+	g.player.health = 0.3
+	g.take_ground_item(0)
+	_check(absf(g.player.health - 0.3) < 0.001, "re-picking used bandage gives no second effect")
+	g.clear_ground_items()
+	# фото: +1 день только один раз за экземпляр
+	g.photo_taken = false
+	var rmd0 := g.max_days
+	g.give_item(Items.PHOTO)
+	_check(g.max_days == rmd0 + 1 and g.photo_taken, "photo extends days once")
+	g.drop_held(true)
+	g.take_ground_item(0)
+	_check(g.max_days == rmd0 + 1, "re-picking photo does not extend days again")
+	g.photo_taken = false
+	g.max_days = rmd0
+	g.clear_ground_items()
+	# арбалет: повторное взятие НЕ обнуляет найденные болты
+	g.give_item(Items.CROSSBOW)
+	_check(g.dart_ammo == 0, "fresh crossbow arrives empty")
+	g.dart_ammo = 2
+	g.drop_held(true)
+	g.take_ground_item(0)
+	_check(g.dart_ammo == 2, "re-picking crossbow keeps found darts")
+	g.clear_ground_items()
+	# свежая батарейка при полной батарее остаётся «свежей» для будущего
+	g.player.battery = 1.0
+	g.give_item(Items.BATTERY)
+	_check(not g.held_fx_used, "battery at full charge stays fresh for later")
+	g.drop_held(true)
+	g.clear_ground_items()
+
+	# --- РЕГРЕССИЯ 4: единые габариты повёрнутой мебели ---
+
+	var deco_count := 0
+	var ext_bad := 0
+	for lvx in g.world.levels:
+		for rd in lvx.decos:
+			var rext: Vector2 = lvx.deco_extents(rd)
+			if rd.rot % 2 == 1:
+				if absf(rext.x - rd.ry) > 0.001 or absf(rext.y - rd.rx) > 0.001:
+					ext_bad += 1
+			else:
+				if absf(rext.x - rd.rx) > 0.001 or absf(rext.y - rd.ry) > 0.001:
+					ext_bad += 1
+			deco_count += 1
+	_check(ext_bad == 0, "deco_extents correct for every rotation")
+	_check(deco_count > 100, "deco_extents covers all furniture (%d)" % deco_count)
+
+	# --- РЕГРЕССИЯ 5: подбор только перед игроком и по прямой видимости ---
+
+	g.diff_index = 1
+	g.start_game()
+	g.diff.god_mode = true
+	g._set_state(g.STATE_PLAY)
+	g.fade_t = 0.0
+	g.clear_ground_items()
+	g.player.place_at(0, 4.5, 19.2, -PI * 0.5)  # спальня, лицом к северной стене
+	await _frames(2)
+	var rlv: LevelData = g.world.levels[0]
+	var rpos := g.player_local()
+	# стена к северу в ~2 м: по ту сторону предмет — подбирать НЕЛЬЗЯ
+	var rwd := 0.4
+	while rwd < 3.5 and not rlv.solid_at(rpos.x, rpos.y - rwd):
+		rwd += 0.2
+	_check(rlv.solid_at(rpos.x, rpos.y - rwd), "wall found north of player at %.1f m" % rwd)
+	var item_bx := rpos.x
+	var item_by := rpos.y - rwd - 0.9
+	if not rlv.solid_at(item_bx, item_by):
+		g.spawn_ground_item(Items.KEY, 0, item_bx, item_by)
+		var idxw: int = g.ground_items.size() - 1
+		g.update_target_scan()
+		_check(not (g.target_kind == 10 and g.target_obj == idxw), "item behind wall is not pickable")
+		g.clear_ground_items()
+	# предмет ПОЗАДИ игрока — не подбирается
+	g.spawn_ground_item(Items.KEY, 0, rpos.x, rpos.y + 1.6)
+	var idxb: int = g.ground_items.size() - 1
+	g.update_target_scan()
+	_check(not (g.target_kind == 10 and g.target_obj == idxb), "item behind player is not pickable")
+	g.clear_ground_items()
+	# предмет ПЕРЕДИ игроком по прямой — подбирается
+	g.player.angle = PI * 0.5  # лицом на юг (в комнату)
+	var rfx := rpos.x + cos(g.player.angle) * 1.5
+	var rfy := rpos.y + sin(g.player.angle) * 1.5
+	if not rlv.solid_at(rfx, rfy):
+		g.spawn_ground_item(Items.KEY, 0, rfx, rfy)
+		var idxf: int = g.ground_items.size() - 1
+		g.update_target_scan()
+		_check(g.target_kind == 10 and g.target_obj == idxf, "item in front is pickable")
+		# закрытая дверь между игроком и предметом блокирует подбор
+		var rdoor = null
+		for rdd in rlv.doors:
+			if not rdd.front and Vector2(rdd.x + 0.5 - rpos.x, rdd.y + 0.5 - rpos.y).length() < 2.0:
+				rdoor = rdd
+				break
+		if rdoor != null and Vector2(rdoor.x + 0.5 - rfx, rdoor.y + 0.5 - rfy).length() < 1.6:
+			var was_open: bool = rdoor.open
+			rdoor.open = false
+			g.update_target_scan()
+			_check(not (g.target_kind == 10 and g.target_obj == idxf), "item behind closed door is not pickable")
+			rdoor.open = was_open
+	g.clear_ground_items()
+
+	# --- РЕГРЕССИЯ 6: указатели тача сбрасываются при выходе из PLAY ---
+
+	var rtc := TouchControls.new()
+	g.add_child(rtc)
+	rtc.setup(g)
+	await _frames(1)
+	rtc.joy_idx = 3
+	rtc.joy_vec = Vector2(1.0, 0.0)
+	rtc.look_idx = 5
+	rtc._pressed = {2: "E"}
+	g.touch_e = true
+	g.touch_run = true
+	g.touch_aim = true
+	g.touch_look_enabled = true
+	g._set_state(g.STATE_PAUSE)
+	await _frames(2)
+	_check(rtc.joy_idx == -1 and rtc.joy_vec == Vector2.ZERO and rtc.look_idx == -1
+		and rtc._pressed.is_empty(), "touch pointers reset on pause")
+	_check(not g.touch_e and not g.touch_run and not g.touch_aim
+		and not g.touch_look_enabled, "touch hold flags reset on pause")
+	g._set_state(g.STATE_PLAY)
+	rtc.queue_free()
+	await _frames(1)
+
+	# --- РЕГРЕССИЯ 7: смена качества обновляет живую сцену на лету ---
+
+	var rlamp: OmniLight3D = null
+	for l in g.world.lamp_lights:
+		if is_instance_valid(l):
+			rlamp = l
+			break
+	_check(rlamp != null, "baked rlamp found for quality test")
+	var rwood: GeometryInstance3D = null
+	var qstack: Array[Node] = [g.world._house]
+	while not qstack.is_empty():
+		var nd: Node = qstack.pop_back()
+		if nd is GeometryInstance3D and nd.has_meta("mat") and str(nd.get_meta("mat")) == "wood":
+			rwood = nd
+			break
+		for c in nd.get_children():
+			qstack.push_back(c)
+	_check(rwood != null, "baked wood mesh with mat meta found")
+	var q_before := g.settings.quality
+	g.settings.quality = 0
+	g._apply_settings_live(4)
+	_check(Mats.quality() == 0, "quality setting applies")
+	_check(rwood.material_override != null and not rwood.material_override.normal_enabled,
+		"quality low re-applied to baked mesh live")
+	_check(rlamp != null and not rlamp.shadow_enabled, "quality low disables rlamp shadow live")
+	g.settings.quality = 2
+	g._apply_settings_live(4)
+	_check(rwood.material_override.normal_enabled, "quality high re-applied to baked mesh live")
+	_check(rlamp.shadow_enabled, "quality high re-enables rlamp shadow live")
+	g.settings.quality = q_before
+	g._apply_settings_live(4)
+
+	# --- РЕГРЕССИЯ 9: выброшенные предметы — 3D-модели на полу и на рампе ---
+	# (координаты рампы первой лестницы — были в удалённом save-тесте T3)
+	var rs: Dictionary = HousePlan.PLAN["stairs"][0]
+	var rlva: LevelData = g.world.levels[int(rs["from_lv"])]
+	var rlvb: LevelData = g.world.levels[int(rs["to_lv"])]
+	var rwfa: Array = rs["w_from"]
+	var rwta: Array = rs["w_to"]
+	var rpa := Vector2(float(rwfa[0]) + rlva.origin.x, float(rwfa[1]) + rlva.origin.z)
+	var rpb := Vector2(float(rwta[0]) + rlvb.origin.x, float(rwta[1]) + rlvb.origin.z)
+	var rmidw := rpa.lerp(rpb, 0.45)
+	var rmidl := Vector2(rmidw.x - rlva.origin.x, rmidw.y - rlva.origin.z)
+	var rey := lerpf(rlva.origin.y, rlvb.origin.y, 0.45)
+	g.clear_ground_items()
+	g.player.place_at(0, 15.5, 15.5, 0.0)
+	await _frames(2)
+	g.give_item(Items.KEY)
+	await _frames(1)
+	g.drop_held(true)
+	_check(g.ground_items.size() == 1, "drop creates ground item")
+	var rnode: Node3D = g.ground_items[0]["node"]
+	var mesh_count := 0
+	var billboard_found := false
+	var gstack: Array[Node] = [rnode]
+	while not gstack.is_empty():
+		var nd3: Node = gstack.pop_back()
+		if nd3 is MeshInstance3D:
+			mesh_count += 1
+			var mo3 = (nd3 as MeshInstance3D).material_override
+			if mo3 != null and (mo3 as StandardMaterial3D).billboard_mode != BaseMaterial3D.BILLBOARD_DISABLED:
+				billboard_found = true
+		for c in nd3.get_children():
+			gstack.push_back(c)
+	_check(mesh_count >= 3, "dropped key uses 3D model (meshes=%d)" % mesh_count)
+	_check(not billboard_found, "dropped item has no billboard quad")
+	_check(absf(rnode.position.y - 0.12) < 0.2, "ground item rests at floor height")
+	# предмет на рампе лестницы лежит НА РАМПЕ, а не на уровне этажа
+	var ramp_ok: bool = g.spawn_ground_item(Items.KEY, 0, rmidl.x, rmidl.y)
+	_check(ramp_ok, "item spawns on stair ramp tile")
+	if ramp_ok:
+		var rgy: float = g.ground_items[g.ground_items.size() - 1]["node"].position.y - rlva.origin.y
+		_check(absf(rgy - rey) < 0.55, "ground item height follows ramp (y=%.2f)" % rgy)
+	# ни один тайл шахты не даёт предмету «висеть» на высоте этажа
+	var shaft_bad := 0
+	for st in rlva.stair_tiles:
+		var cx := float(st.x) + 0.5
+		var cy := float(st.y) + 0.5
+		var abx := rpb.x - rpa.x
+		var aby := rpb.y - rpa.y
+		var ll := abx * abx + aby * aby
+		if ll < 0.01:
+			continue
+		var tt := clampf(((cx - rpa.x) * abx + (cy - rpa.y) * aby) / ll, 0.0, 1.0)
+		if tt < 0.2 or tt > 0.8:
+			continue
+		var ok_spawn: bool = g.spawn_ground_item(Items.KEY, 0, cx, cy)
+		if not ok_spawn:
+			continue
+		var rrel: float = g.ground_items[g.ground_items.size() - 1]["node"].position.y - rlva.origin.y
+		if rrel < 0.35:
+			shaft_bad += 1
+	_check(shaft_bad == 0, "no ground item floats at floor height mid-shaft")
+	g.clear_ground_items()
 
 	# Даём дереву освободить отложенные ресурсы и таймеры перед выходом.
 	await _frames(10)

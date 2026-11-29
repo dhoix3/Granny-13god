@@ -8,12 +8,6 @@ const PANEL := 2
 const BRICK := 3
 const DOOR := 4
 const FRONT := 5
-const WARDROBE := 6
-const CABINET := 7
-const SHELF := 8
-const FRIDGE := 9
-const STOVE := 10
-const CRATE := 11
 const WINDOW := 12
 const ATTIC := 13
 const ATTICWOOD := 14
@@ -21,15 +15,14 @@ const PORTRAIT := 15
 const TILEW := 16
 const TOWELS := 17
 const CAGE := 18
-const ATTICUP := 19
-const TABLEW := 20
 const RUG := 21
 const HOLE := 22
 const MIRROR := 23
-const BOOKS := 24
 const PLASTER := 25
-const CAR := 26
 const GARAGE_DOOR := 27
+const BEAM := 28
+
+const TILE_COUNT := 29
 
 const WALL_H := 2.60
 const EYE_H := 1.55
@@ -39,7 +32,7 @@ static var SOLID: Array[bool] = _make_solid()
 
 static func _make_solid() -> Array[bool]:
 	var a: Array[bool] = []
-	a.resize(32)
+	a.resize(TILE_COUNT)
 	a.fill(true)
 	a[FLOOR] = false
 	a[RUG] = false
@@ -83,6 +76,8 @@ class Deco:
 	var hide: HideSpot = null
 	var is_car := false
 	var is_cradle := false
+	var tile_x := 0
+	var tile_y := 0
 	var node: Node3D = null
 
 class Trap:
@@ -103,8 +98,13 @@ var hides: Array[HideSpot] = []
 var decos: Array[Deco] = []
 var traps: Array[Trap] = []
 var webs: Array[Rect2] = []
+# Тайлы шахт лестниц: проёмы в полу/потолке; для AI-навигации считаются блоком
+# (Гренни ходит по лестницам через нав-порталы из плана, см. granny.gd).
+var stair_tiles: Array[Vector2i] = []
 var lamps: Array[Vector3] = []
+var lamp_rooms: Array[int] = []
 var room_names: Array[String] = []
+var spiders: Array[Vector2] = []
 var spawn_x := 1.5
 var spawn_y := 1.5
 var spawn_a := 0.0
@@ -200,21 +200,37 @@ func line_of_sight(x0: float, y0: float, x1: float, y1: float) -> bool:
 			return false
 	return true
 
+# ЕДИНЫЙ расчёт габаритов мебели в мировых осях: возвращает (протяжённость
+# по X, протяжённость по Z). rot 0/2 — rx вдоль стены по X; rot 1/3 —
+# мебель развёрнута на 90°, оси меняются местами. Используется геометрией
+# (bake, своп там же), AI-навигацией (rebuild_ai_blocked), столкновениями
+# Гренни (granny.gd) и проверкой плана (tests/logic_check.py — зеркало).
+func deco_extents(d: Deco) -> Vector2:
+	if d.rot % 2 == 1:
+		return Vector2(d.ry, d.rx)
+	return Vector2(d.rx, d.ry)
+
 func rebuild_ai_blocked() -> void:
 	ai_blocked.resize(w * h)
 	ai_blocked.fill(0)
+	for st in stair_tiles:
+		if st.x >= 0 and st.y >= 0 and st.x < w and st.y < h:
+			ai_blocked[st.y * w + st.x] = 1
 	for d in decos:
 		if not d.solid:
 			continue
-		var x0 := int(floor(d.x - d.rx - 0.5))
-		var x1 := int(ceil(d.x + d.rx + 0.5))
-		var y0 := int(floor(d.y - d.ry - 0.5))
-		var y1 := int(ceil(d.y + d.ry + 0.5))
+		var ext := deco_extents(d)
+		var rx := ext.x
+		var ry := ext.y
+		var x0 := int(floor(d.x - rx - 0.5))
+		var x1 := int(ceil(d.x + rx + 0.5))
+		var y0 := int(floor(d.y - ry - 0.5))
+		var y1 := int(ceil(d.y + ry + 0.5))
 		for y in range(y0, y1 + 1):
 			for x in range(x0, x1 + 1):
 				if x < 0 or y < 0 or x >= w or y >= h:
 					continue
-				if absf(x + 0.5 - d.x) < d.rx + 0.26 and absf(y + 0.5 - d.y) < d.ry + 0.26:
+				if absf(x + 0.5 - d.x) < rx + 0.26 and absf(y + 0.5 - d.y) < ry + 0.26:
 					ai_blocked[y * w + x] = 1
 
 func ai_walkable(x: int, y: int) -> bool:

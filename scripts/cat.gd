@@ -45,8 +45,8 @@ func setup(pgame: Node) -> void:
 	game = pgame
 
 func reset() -> void:
-	x = 9.5
-	y = 5.3
+	x = 3.5  # у клетки на чердаке (план: C в (3,3))
+	y = 3.5
 	fed = false
 	angry = false
 	meow_t = 0.0
